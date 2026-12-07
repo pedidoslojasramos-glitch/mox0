@@ -90,7 +90,7 @@ export default function AdminModule({ initialTab }: { initialTab?: string }) {
   const [activeTab, setActiveTab] = useState(initialTab || 'products');
 
   const approvalCount = (branchOrders || []).filter(o => o.status === 'pending' || o.status === 'discrepancy').length;
-  const pickingCount = (branchOrders || []).filter(o => o.status === 'approved' || o.status === 'picking').length;
+  const pickingCount = (branchOrders || []).filter(o => (o.status === 'approved' || o.status === 'picking') && (o.items || []).some(it => (Number(it?.quantity) || 0) > 0)).length;
   const invoicingCount = (branchOrders || []).filter(o => o.status === 'picked').length;
 
   // Sync state if initialTab changes from parent
@@ -326,24 +326,43 @@ function InventoryTab() {
           />
           <Button 
             className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 h-11 px-5 rounded-lg shadow-lg shadow-cyan-500/20 font-bold transition-all hover:scale-[1.02] border-none flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            disabled={pendingCounts.length === 0}
+            disabled={pendingCounts.length === 0 && filteredProducts.length === 0}
             onClick={() => {
-              if (pendingCounts.length === 0) {
-                toast.info('Não há solicitações de contagem de inventário pendentes no momento.');
+              const itemsToPrint = pendingCounts.length > 0
+                ? pendingCounts
+                : filteredProducts.map(p => ({
+                    id: p.id,
+                    productId: p.id,
+                    warehouseQuantityAtRequest: p.currentStock,
+                    status: 'pending' as const
+                  }));
+
+              if (itemsToPrint.length === 0) {
+                toast.info('Nenhum produto disponível para gerar a folha de contagem em PDF.');
                 return;
               }
-              generateManualInventoryCountPDF(
-                pendingCounts,
-                products,
-                'Administrador Central',
-                settings?.companyLogo
-              );
-              toast.success(`Folha de Contagem Manual em PDF (${pendingCounts.length} itens) gerada com sucesso!`);
+
+              try {
+                generateManualInventoryCountPDF(
+                  itemsToPrint,
+                  products,
+                  'Administrador Central',
+                  settings?.companyLogo
+                );
+                toast.success(`Folha de Contagem Manual em PDF (${itemsToPrint.length} itens) gerada com sucesso!`);
+              } catch (err: any) {
+                console.error('Erro ao gerar PDF de contagem:', err);
+                toast.error(`Erro ao gerar PDF de contagem: ${err?.message || 'Tente novamente.'}`);
+              }
             }}
             title="Baixar folha oficial para contagem física manual em PDF com checkpoints e campos para anotação a caneta"
           >
             <FileDown size={18} />
-            <span>Baixar PDF Contagem Manual ({pendingCounts.length})</span>
+            <span>
+              {pendingCounts.length > 0
+                ? `Baixar PDF Contagem Manual (${pendingCounts.length})`
+                : `Gerar PDF Contagem (${filteredProducts.length})`}
+            </span>
           </Button>
           <Button 
             variant="outline"
@@ -4335,9 +4354,25 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
 
   const saveChanges = () => {
     if (editingOrder) {
-      updateBranchOrderItems(editingOrder, editItems);
+      const validItems = editItems
+        .map(item => ({ ...item, quantity: Math.max(0, Number(item.quantity) || 0) }))
+        .filter(item => item.quantity > 0);
+      const removedZeroCount = editItems.length - validItems.length;
+
+      if (validItems.length === 0) {
+        updateBranchOrderStatus(editingOrder, 'rejected', currentUser?.name || 'Administrador Central');
+        setEditingOrder(null);
+        toast.info(`Todos os itens ficaram com quantidade zero. Pedido #${editingOrder.toUpperCase()} foi cancelado.`);
+        return;
+      }
+
+      updateBranchOrderItems(editingOrder, validItems);
       setEditingOrder(null);
-      toast.success('Pedido editado com sucesso!');
+      if (removedZeroCount > 0) {
+        toast.success(`Pedido editado! ${removedZeroCount} item(ns) com quantidade zero foram removidos da separação.`);
+      } else {
+        toast.success('Pedido editado com sucesso!');
+      }
     }
   };
 
@@ -4740,166 +4775,172 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                     <TableCell className="font-bold text-white text-xs md:text-sm whitespace-nowrap">R$ {order.totalValue.toFixed(2)}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
-                        {isPending ? (
-                          <>
-                            <Dialog open={isEditing} onOpenChange={(open) => !open && setEditingOrder(null)}>
-                              <DialogTrigger
-                                render={
-                                  <Button variant="ghost" size="sm" className="text-slate-400 hover:text-cyan-400 font-bold" onClick={() => startEdit(order)}>
-                                    <Edit size={16} className="mr-2" /> Analisar
-                                  </Button>
-                                }
-                              />
-                              <DialogContent className="bg-slate-900 border-slate-800 text-white w-[96vw] sm:max-w-[96vw] xl:max-w-[1480px] max-h-[92vh] flex flex-col gap-3 p-5">
-                                <DialogHeader className="shrink-0 pr-8">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2.5">
-                                      <DialogTitle className="text-lg font-bold">Analisar Pedido #{order.id.toUpperCase()}</DialogTitle>
-                                      {branch?.name && (
-                                        <Badge variant="outline" className="bg-slate-800/80 border-slate-700 text-cyan-300 text-xs font-semibold">
-                                          {branch.name}
-                                        </Badge>
-                                      )}
-                                      <Badge variant="outline" className="bg-cyan-500/10 border-cyan-500/30 text-cyan-400 text-xs font-bold">
-                                        {editItems.length} {editItems.length === 1 ? 'item' : 'itens'}
+                        {(isPending || order.status === 'approved' || order.status === 'picking') && (
+                          <Dialog open={isEditing} onOpenChange={(open) => !open && setEditingOrder(null)}>
+                            <DialogContent className="bg-slate-900 border-slate-800 text-white w-[96vw] sm:max-w-[96vw] xl:max-w-[1480px] max-h-[92vh] flex flex-col gap-3 p-5">
+                              <DialogHeader className="shrink-0 pr-8">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2.5">
+                                    <DialogTitle className="text-lg font-bold">Analisar Pedido #{order.id.toUpperCase()}</DialogTitle>
+                                    {branch?.name && (
+                                      <Badge variant="outline" className="bg-slate-800/80 border-slate-700 text-cyan-300 text-xs font-semibold">
+                                        {branch.name}
                                       </Badge>
-                                      <Badge variant="outline" className="bg-emerald-500/10 border-emerald-500/30 text-emerald-400 text-xs font-bold">
-                                        Total: R$ {editItems.reduce((sum, it) => {
-                                          const prod = findProductHelper(products, it.productId);
-                                          return sum + (prod ? prod.price * it.quantity : 0);
-                                        }, 0).toFixed(2)}
-                                      </Badge>
-                                    </div>
+                                    )}
+                                    <Badge variant="outline" className="bg-cyan-500/10 border-cyan-500/30 text-cyan-400 text-xs font-bold">
+                                      {editItems.filter(it => (Number(it.quantity) || 0) > 0).length} {editItems.filter(it => (Number(it.quantity) || 0) > 0).length === 1 ? 'item ativo' : 'itens ativos'}
+                                    </Badge>
+                                    <Badge variant="outline" className="bg-emerald-500/10 border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                                      Total: R$ {editItems.reduce((sum, it) => {
+                                        const prod = findProductHelper(products, it.productId);
+                                        return sum + (prod ? prod.price * it.quantity : 0);
+                                      }, 0).toFixed(2)}
+                                    </Badge>
                                   </div>
-                                  {isDiscrepancy && (
-                                    <p className="text-xs text-red-400 font-bold bg-red-400/10 p-2 rounded border border-red-400/20 flex items-center gap-2 mt-2">
-                                      <FileCheck size={14} /> Este pedido foi gerado devido a uma divergência relatada.
-                                    </p>
-                                  )}
-                                </DialogHeader>
+                                </div>
+                                {isDiscrepancy && (
+                                  <p className="text-xs text-red-400 font-bold bg-red-400/10 p-2 rounded border border-red-400/20 flex items-center gap-2 mt-2">
+                                    <FileCheck size={14} /> Este pedido foi gerado devido a uma divergência relatada.
+                                  </p>
+                                )}
+                              </DialogHeader>
 
-                                {/* Item Multi-selection Header inside Modal */}
-                                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/60 px-3 py-2 rounded-lg border border-slate-700/50 shrink-0">
-                                  <label className="flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer select-none">
-                                    <input 
-                                      type="checkbox"
-                                      className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500 h-4 w-4"
-                                      checked={editItems.length > 0 && editItems.every(item => selectedItemProductIds.includes(item.productId))}
-                                      onChange={(e) => {
-                                        if (e.target.checked) {
-                                          setSelectedItemProductIds(editItems.map(i => i.productId));
-                                        } else {
-                                          setSelectedItemProductIds([]);
-                                        }
-                                      }}
-                                    />
-                                    <span>Selecionar Todos os Itens ({editItems.length})</span>
-                                  </label>
-
-                                  {selectedItemProductIds.length > 0 && (
-                                    <Button
-                                      size="sm"
-                                      variant="destructive"
-                                      className="bg-red-600 hover:bg-red-500 text-white font-bold h-7 text-xs px-3 rounded-md shadow-sm transition-all"
-                                      onClick={() => {
-                                        const remaining = editItems.filter(item => !selectedItemProductIds.includes(item.productId));
-                                        setEditItems(remaining);
-                                        const removedCount = selectedItemProductIds.length;
+                              {/* Item Multi-selection Header inside Modal */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/60 px-3 py-2 rounded-lg border border-slate-700/50 shrink-0">
+                                <label className="flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer select-none">
+                                  <input 
+                                    type="checkbox"
+                                    className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500 h-4 w-4"
+                                    checked={editItems.length > 0 && editItems.every(item => selectedItemProductIds.includes(item.productId))}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setSelectedItemProductIds(editItems.map(i => i.productId));
+                                      } else {
                                         setSelectedItemProductIds([]);
-                                        if (remaining.length === 0) {
-                                          updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
-                                          setEditingOrder(null);
-                                          toast.info(`Todos os itens foram removidos. Pedido #${order.id.toUpperCase()} foi cancelado.`);
-                                        } else {
-                                          updateBranchOrderItems(order.id, remaining);
-                                          toast.info(`${removedCount} item(ns) cancelado(s)/removido(s) do pedido.`);
-                                        }
-                                      }}
-                                    >
-                                      <Trash2 size={14} className="mr-1.5" /> Cancelar {selectedItemProductIds.length} Item(ns) Selecionado(s)
-                                    </Button>
-                                  )}
-                                </div>
+                                      }
+                                    }}
+                                  />
+                                  <span>Selecionar Todos os Itens ({editItems.length})</span>
+                                </label>
 
-                                <div className="flex-1 min-h-0 overflow-y-auto pr-1 custom-scrollbar">
-                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
-                                    {editItems.map((item, idx) => {
-                                      const product = findProductHelper(products, item.productId);
-                                      const productName = getProductName(products, item.productId, product?.name);
-                                      const productCode = getProductCode(products, item.productId, product?.code);
-                                      const isItemSelected = selectedItemProductIds.includes(item.productId);
-                                      return (
-                                        <div
-                                          key={idx}
-                                          className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md border transition-all ${
-                                            isItemSelected
-                                              ? 'bg-red-950/30 border-red-800/50'
-                                              : 'bg-slate-800/40 border-slate-700/40 hover:border-slate-600/70'
-                                          }`}
-                                        >
-                                          <input 
-                                            type="checkbox"
-                                            className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500 h-4 w-4 shrink-0 cursor-pointer"
-                                            checked={isItemSelected}
-                                            onChange={(e) => {
-                                              if (e.target.checked) {
-                                                setSelectedItemProductIds(prev => [...prev, item.productId]);
-                                              } else {
-                                                setSelectedItemProductIds(prev => prev.filter(id => id !== item.productId));
-                                              }
-                                            }}
-                                          />
-                                          <div className="flex-1 min-w-0" title={productName}>
-                                            <p className="font-bold text-white text-xs leading-tight truncate">{productName}</p>
-                                            <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono text-slate-400">
-                                              <span className="text-cyan-400/90 font-semibold">{productCode}</span>
-                                              {product && (
-                                                <>
-                                                  <span>•</span>
-                                                  <span>Est: {product.currentStock}</span>
-                                                  <span>•</span>
-                                                  <span>R$ {(product.price * item.quantity).toFixed(2)}</span>
-                                                </>
-                                              )}
-                                            </div>
-                                          </div>
-                                          <div className="w-[74px] shrink-0">
-                                            <Input 
-                                              type="number" 
-                                              min="0"
-                                              aria-label={`Quantidade de ${productName}`}
-                                              value={item.quantity} 
-                                              onChange={(e) => handleUpdateItem(item.productId, Number(e.target.value))}
-                                              className="bg-slate-950 border-slate-800 text-center font-bold text-cyan-400 h-8 text-xs px-1.5"
-                                            />
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                  {editItems.length === 0 && (
-                                    <p className="text-center py-8 text-slate-500 italic">Nenhum item restante no pedido.</p>
-                                  )}
-                                </div>
-                                <DialogFooter className="border-t border-slate-800 pt-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                                  <Button 
-                                    variant="outline" 
-                                    className="bg-red-950/60 hover:bg-red-900/80 text-red-400 border-red-800/60 font-bold"
+                                {selectedItemProductIds.length > 0 && (
+                                  <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    className="bg-red-600 hover:bg-red-500 text-white font-bold h-7 text-xs px-3 rounded-md shadow-sm transition-all"
                                     onClick={() => {
-                                      updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
-                                      setEditingOrder(null);
-                                      toast.info(`Pedido #${order.id.toUpperCase()} cancelado/rejeitado.`);
+                                      const remaining = editItems.filter(item => !selectedItemProductIds.includes(item.productId));
+                                      setEditItems(remaining);
+                                      const removedCount = selectedItemProductIds.length;
+                                      setSelectedItemProductIds([]);
+                                      if (remaining.length === 0) {
+                                        updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
+                                        setEditingOrder(null);
+                                        toast.info(`Todos os itens foram removidos. Pedido #${order.id.toUpperCase()} foi cancelado.`);
+                                      } else {
+                                        updateBranchOrderItems(order.id, remaining);
+                                        toast.info(`${removedCount} item(ns) cancelado(s)/removido(s) do pedido.`);
+                                      }
                                     }}
                                   >
-                                    <XCircle size={16} className="mr-2" /> Cancelar Pedido Completo
+                                    <Trash2 size={14} className="mr-1.5" /> Cancelar {selectedItemProductIds.length} Item(ns) Selecionado(s)
                                   </Button>
-                                  <div className="flex gap-2">
-                                    <Button variant="ghost" onClick={() => setEditingOrder(null)} className="text-slate-400">Fechar</Button>
-                                    <Button onClick={saveChanges} className="bg-cyan-500 hover:bg-cyan-400 text-white font-bold">Salvar Alterações</Button>
-                                  </div>
-                                </DialogFooter>
-                              </DialogContent>
-                            </Dialog>
+                                )}
+                              </div>
+
+                              <div className="flex-1 min-h-0 overflow-y-auto pr-1 custom-scrollbar">
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2">
+                                  {editItems.map((item, idx) => {
+                                    const product = findProductHelper(products, item.productId);
+                                    const productName = getProductName(products, item.productId, product?.name);
+                                    const productCode = getProductCode(products, item.productId, product?.code);
+                                    const isItemSelected = selectedItemProductIds.includes(item.productId);
+                                    const isZeroQty = (Number(item.quantity) || 0) <= 0;
+                                    return (
+                                      <div
+                                        key={idx}
+                                        className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md border transition-all ${
+                                          isItemSelected
+                                            ? 'bg-red-950/30 border-red-800/50'
+                                            : isZeroQty
+                                              ? 'bg-rose-950/20 border-rose-500/40 opacity-75'
+                                              : 'bg-slate-800/40 border-slate-700/40 hover:border-slate-600/70'
+                                        }`}
+                                      >
+                                        <input 
+                                          type="checkbox"
+                                          className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500 h-4 w-4 shrink-0 cursor-pointer"
+                                          checked={isItemSelected}
+                                          onChange={(e) => {
+                                            if (e.target.checked) {
+                                              setSelectedItemProductIds(prev => [...prev, item.productId]);
+                                            } else {
+                                              setSelectedItemProductIds(prev => prev.filter(id => id !== item.productId));
+                                            }
+                                          }}
+                                        />
+                                        <div className="flex-1 min-w-0" title={productName}>
+                                          <p className={`font-bold text-xs leading-tight truncate ${isZeroQty ? 'text-rose-300 line-through' : 'text-white'}`}>{productName}</p>
+                                          <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono text-slate-400">
+                                            <span className="text-cyan-400/90 font-semibold">{productCode}</span>
+                                            {isZeroQty ? (
+                                              <>
+                                                <span>•</span>
+                                                <span className="text-rose-400 font-sans font-semibold">Será removido da separação</span>
+                                              </>
+                                            ) : product ? (
+                                              <>
+                                                <span>•</span>
+                                                <span>Est: {product.currentStock}</span>
+                                                <span>•</span>
+                                                <span>R$ {(product.price * item.quantity).toFixed(2)}</span>
+                                              </>
+                                            ) : null}
+                                          </div>
+                                        </div>
+                                        <div className="w-[74px] shrink-0">
+                                          <Input 
+                                            type="number" 
+                                            min="0"
+                                            aria-label={`Quantidade de ${productName}`}
+                                            value={item.quantity} 
+                                            onChange={(e) => handleUpdateItem(item.productId, Number(e.target.value))}
+                                            className={`bg-slate-950 border-slate-800 text-center font-bold h-8 text-xs px-1.5 ${isZeroQty ? 'text-rose-400 border-rose-500/40' : 'text-cyan-400'}`}
+                                          />
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                                {editItems.length === 0 && (
+                                  <p className="text-center py-8 text-slate-500 italic">Nenhum item restante no pedido.</p>
+                                )}
+                              </div>
+                              <DialogFooter className="border-t border-slate-800 pt-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                                <Button 
+                                  variant="outline" 
+                                  className="bg-red-950/60 hover:bg-red-900/80 text-red-400 border-red-800/60 font-bold"
+                                  onClick={() => {
+                                    updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
+                                    setEditingOrder(null);
+                                    toast.info(`Pedido #${order.id.toUpperCase()} cancelado/rejeitado.`);
+                                  }}
+                                >
+                                  <XCircle size={16} className="mr-2" /> Cancelar Pedido Completo
+                                </Button>
+                                <div className="flex gap-2">
+                                  <Button variant="ghost" onClick={() => setEditingOrder(null)} className="text-slate-400">Fechar</Button>
+                                  <Button onClick={saveChanges} className="bg-cyan-500 hover:bg-cyan-400 text-white font-bold">Salvar Alterações</Button>
+                                </div>
+                              </DialogFooter>
+                            </DialogContent>
+                          </Dialog>
+                        )}
+                        {isPending ? (
+                          <>
+                            <Button variant="ghost" size="sm" className="text-slate-400 hover:text-cyan-400 font-bold" onClick={() => startEdit(order)}>
+                              <Edit size={16} className="mr-2" /> Analisar
+                            </Button>
                             
                             <Button 
                               size="sm" 
@@ -4935,17 +4976,28 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                         ) : order.status !== 'rejected' && order.status !== 'delivered' ? (
                           <div className="flex items-center gap-2">
                             {(order.status === 'approved' || order.status === 'picking') && (
-                              <Button 
-                                size="sm" 
-                                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold h-8 px-2.5 rounded-md text-xs shadow-md transition-all"
-                                onClick={() => {
-                                  if (onNavigateToTab) onNavigateToTab('picking');
-                                  window.dispatchEvent(new CustomEvent('navigate-tab', { detail: 'admin_picking' }));
-                                }}
-                                title="Ver este pedido na fila de separação física"
-                              >
-                                <Box size={14} className="mr-1 text-slate-950" /> Ir p/ Separação
-                              </Button>
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-slate-300 hover:text-cyan-400 border border-slate-800 font-bold h-8 px-2.5 rounded-md text-xs"
+                                  onClick={() => startEdit(order)}
+                                  title="Editar quantidades dos itens deste pedido"
+                                >
+                                  <Edit size={13} className="mr-1" /> Editar Itens
+                                </Button>
+                                <Button 
+                                  size="sm" 
+                                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold h-8 px-2.5 rounded-md text-xs shadow-md transition-all"
+                                  onClick={() => {
+                                    if (onNavigateToTab) onNavigateToTab('picking');
+                                    window.dispatchEvent(new CustomEvent('navigate-tab', { detail: 'admin_picking' }));
+                                  }}
+                                  title="Ver este pedido na fila de separação física"
+                                >
+                                  <Box size={14} className="mr-1 text-slate-950" /> Ir p/ Separação
+                                </Button>
+                              </>
                             )}
                             <Button 
                               size="sm" 
@@ -5312,17 +5364,19 @@ function InvoicingTab() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {selectedOrder.items.map((item: any) => {
-                        const product = findProductHelper(products, item.productId);
-                        return (
-                          <TableRow key={item.productId} className="border-b border-slate-800/40 hover:bg-slate-800/10 transition-colors">
-                            <TableCell className="font-mono text-xs text-cyan-400 font-bold py-2.5">{getProductCode(products, item.productId, product?.code)}</TableCell>
-                            <TableCell className="text-xs py-2.5 font-medium text-white">{getProductName(products, item.productId, product?.name)}</TableCell>
-                            <TableCell className="text-xs py-2.5 text-slate-400">{product?.category || '-'}</TableCell>
-                            <TableCell className="text-xs text-right font-bold py-2.5">{item.quantity} {product?.unit || 'un'}</TableCell>
-                          </TableRow>
-                        );
-                      })}
+                      {selectedOrder.items
+                        .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+                        .map((item: any) => {
+                          const product = findProductHelper(products, item.productId);
+                          return (
+                            <TableRow key={item.productId} className="border-b border-slate-800/40 hover:bg-slate-800/10 transition-colors">
+                              <TableCell className="font-mono text-xs text-cyan-400 font-bold py-2.5">{getProductCode(products, item.productId, product?.code)}</TableCell>
+                              <TableCell className="text-xs py-2.5 font-medium text-white">{getProductName(products, item.productId, product?.name)}</TableCell>
+                              <TableCell className="text-xs py-2.5 text-slate-400">{product?.category || '-'}</TableCell>
+                              <TableCell className="text-xs text-right font-bold py-2.5">{item.quantity} {product?.unit || 'un'}</TableCell>
+                            </TableRow>
+                          );
+                        })}
                     </TableBody>
                   </Table>
                 </div>

@@ -377,23 +377,26 @@ export function generateRomaneioPDF(
   const tableData: any[][] = [];
   let totalQuantity = 0;
 
-  order.items.forEach((item, index) => {
-    const product = findProductHelper(products, item.productId);
-    const code = product?.code || item.productId || 'N/A';
-    const name = product?.name || `Produto #${item.productId}`;
-    const category = product?.category || 'Geral';
-    const unit = product?.unit || 'un';
-    totalQuantity += item.quantity;
+  order.items
+    .filter((item) => (Number(item?.quantity) || 0) > 0)
+    .forEach((item, index) => {
+      const product = findProductHelper(products, item.productId);
+      const code = product?.code || item.productId || 'N/A';
+      const name = product?.name || `Produto #${item.productId}`;
+      const category = product?.category || 'Geral';
+      const unit = product?.unit || 'un';
+      const qty = Number(item.quantity) || 0;
+      totalQuantity += qty;
 
-    tableData.push([
-      index + 1,
-      code,
-      name,
-      category,
-      unit,
-      item.quantity
-    ]);
-  });
+      tableData.push([
+        index + 1,
+        code,
+        name,
+        category,
+        unit,
+        qty
+      ]);
+    });
 
   // Table Render
   autoTable(doc, {
@@ -2122,9 +2125,11 @@ export function generateManualPickingPDF(
   orders.forEach(ord => {
     if (ord && ord.items) {
       ord.items.forEach(it => {
+        const qty = Number(it?.quantity) || 0;
+        if (qty <= 0) return;
         const current = itemMap.get(it.productId) || 0;
-        itemMap.set(it.productId, current + it.quantity);
-        totalPieces += it.quantity;
+        itemMap.set(it.productId, current + qty);
+        totalPieces += qty;
       });
     }
   });
@@ -2139,6 +2144,7 @@ export function generateManualPickingPDF(
   let seq = 1;
 
   itemMap.forEach((qty, productId) => {
+    if (qty <= 0) return;
     const product = findProductHelper(products, productId);
     const code = product?.code || productId || 'N/A';
     const name = product?.name || `Produto #${productId}`;
@@ -2328,13 +2334,12 @@ export function generateManualInventoryCountPDF(
 
   pendingList.forEach(count => {
     const product = findProductHelper(products, count.productId);
-    const code = product?.code || count.productId || 'N/A';
-    const name = product?.name || `Produto #${count.productId}`;
-    const category = product?.category || 'Geral';
-    const unit = product?.unit || 'un';
-    const stockSys = count.warehouseQuantityAtRequest !== undefined 
-      ? String(count.warehouseQuantityAtRequest)
-      : (product !== undefined ? String(product.currentStock) : '-');
+    const code = String(product?.code || count.productId || 'N/A');
+    const name = String(product?.name || `Produto #${count.productId || '-'}`);
+    const category = String(product?.category || 'Geral');
+    const unit = String(product?.unit || 'un');
+    const stockVal = count.warehouseQuantityAtRequest ?? product?.currentStock;
+    const stockSys = stockVal !== undefined && stockVal !== null ? String(stockVal) : '-';
 
     tableData.push([
       '[   ]', // Checkpoint
@@ -2404,7 +2409,7 @@ export function generateManualInventoryCountPDF(
     },
   });
 
-  let finalY = (doc as any).lastAutoTable.finalY + 4;
+  let finalY = ((doc as any).lastAutoTable?.finalY ?? 120) + 4;
 
   if (finalY > 255) {
     doc.addPage();
@@ -2442,3 +2447,130 @@ export function generateManualInventoryCountPDF(
   const filename = `contagem_manual_inventario_pendentes_${dateStr}.pdf`;
   doc.save(filename);
 }
+
+export interface BranchConsumptionReportRow {
+  branchName: string;
+  location: string;
+  ordersCount: number;
+  totalUnits: number;
+  distinctProducts: number;
+  totalValue: number;
+  sharePercent: number;
+  lastOrderDateLabel: string;
+}
+
+export function generateBranchConsumptionPDF(
+  rows: BranchConsumptionReportRow[],
+  periodLabel: string,
+  statusLabel: string,
+  totalValue: number,
+  totalUnits: number,
+  companyLogo?: string
+) {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+
+  const docNumberText = `RELATÓRIO CONSUMO (${rows.length} FILIAIS)`;
+
+  addHeaderWithLogo(
+    doc,
+    'RELATÓRIO DE CONSUMO DAS FILIAIS',
+    'Acompanhamento Consolidado de Abastecimento e Consumo por Unidade',
+    docNumberText,
+    companyLogo,
+    periodLabel.toUpperCase()
+  );
+
+  const cardY = 41;
+  const cardHeight = 18;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.4);
+  doc.roundedRect(12, cardY, 186, cardHeight, 1.5, 1.5, 'FD');
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`PERÍODO: ${periodLabel}  •  ESCOPO: ${statusLabel}`, 16, cardY + 6.5);
+
+  doc.setFont('Helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Emissão: ${new Date().toLocaleString('pt-BR')}`, 16, cardY + 12.5);
+
+  doc.setFont('Helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(11, 79, 156);
+  doc.text(
+    `Total Consumido: R$ ${totalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}  |  ${totalUnits.toLocaleString('pt-BR')} un`,
+    194,
+    cardY + 9.5,
+    { align: 'right' }
+  );
+
+  const tableData = rows.map((r, idx) => [
+    String(idx + 1),
+    r.branchName,
+    r.location || '-',
+    String(r.ordersCount),
+    String(r.distinctProducts),
+    r.totalUnits.toLocaleString('pt-BR'),
+    `R$ ${r.totalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    `${r.sharePercent.toFixed(1)}%`,
+    r.lastOrderDateLabel
+  ]);
+
+  if (tableData.length === 0) {
+    tableData.push(['-', 'Nenhuma filial com dados no filtro selecionado', '-', '0', '0', '0', 'R$ 0,00', '0.0%', '-']);
+  }
+
+  autoTable(doc, {
+    startY: cardY + cardHeight + 3,
+    margin: { top: 41, bottom: 18, left: 12, right: 12 },
+    head: [['#', 'Filial', 'Localização', 'Ped.', 'SKUs', 'Unid.', 'Valor (R$)', '% Rede', 'Últ. Pedido']],
+    body: tableData,
+    theme: 'grid',
+    styles: {
+      cellPadding: 1.8,
+      fontSize: 7.5,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2
+    },
+    headStyles: {
+      fillColor: [30, 41, 59],
+      textColor: [255, 255, 255],
+      fontSize: 7.5,
+      fontStyle: 'bold',
+      cellPadding: 2
+    },
+    columnStyles: {
+      0: { cellWidth: 8, halign: 'center' },
+      1: { cellWidth: 'auto', fontStyle: 'bold' },
+      2: { cellWidth: 34 },
+      3: { cellWidth: 11, halign: 'center' },
+      4: { cellWidth: 11, halign: 'center' },
+      5: { cellWidth: 15, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      7: { cellWidth: 15, halign: 'right' },
+      8: { cellWidth: 20, halign: 'center' }
+    }
+  });
+
+  applyBrandHeaderFooterToAllPages(
+    doc,
+    'RELATÓRIO DE CONSUMO DAS FILIAIS',
+    'Acompanhamento de Consumo e Abastecimento • Lojas Ramos',
+    docNumberText,
+    companyLogo,
+    periodLabel.toUpperCase(),
+    '* Relatório analítico de consumo por filial gerado via Sistema MOX.'
+  );
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  doc.save(`consumo_filiais_${dateStr}.pdf`);
+}
+

@@ -125,9 +125,17 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
   };
 
   const handleManualPickingPDF = (order: any, openModal: boolean = true) => {
+    const activeItems = (Array.isArray(order?.items) ? order.items : []).filter(
+      (it: any) => (Number(it?.quantity) || 0) > 0
+    );
+    if (activeItems.length === 0) {
+      toast.info(`O Pedido #${order.id.toUpperCase()} não possui itens com quantidade maior que zero para separação.`);
+      return;
+    }
+    const cleanOrder = { ...order, items: activeItems };
     const branch = findBranch(order.branchId);
     generateManualPickingPDF(
-      order,
+      cleanOrder,
       branch,
       products,
       order.approvedBy || 'Administrador Central',
@@ -139,22 +147,41 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
     toast.success(`Folha de Separação Manual (Picking) emitida para o Pedido #${order.id.toUpperCase()}!`);
     if (openModal) {
       setPickedQuantities({});
-      setSelectedPickingOrder(order);
+      setSelectedPickingOrder(cleanOrder);
     }
   };
 
   const handleDownloadManualCountPDF = () => {
-    if (pendingCounts.length === 0) {
-      toast.info('Não há solicitações de contagem de inventário pendentes no momento.');
+    const itemsToPrint = pendingCounts.length > 0
+      ? pendingCounts
+      : products.map(p => ({
+          id: p.id,
+          productId: p.id,
+          warehouseQuantityAtRequest: p.currentStock,
+          status: 'pending' as const
+        }));
+
+    if (itemsToPrint.length === 0) {
+      toast.info('Não há produtos ou solicitações de contagem disponíveis para gerar o PDF.');
       return;
     }
-    generateManualInventoryCountPDF(
-      pendingCounts,
-      products,
-      'Equipe de Logística / Almoxarifado Central',
-      settings?.companyLogo
-    );
-    toast.success(`Folha de Contagem Manual em PDF (${pendingCounts.length} itens) gerada com sucesso!`);
+
+    try {
+      generateManualInventoryCountPDF(
+        itemsToPrint,
+        products,
+        'Equipe de Logística / Almoxarifado Central',
+        settings?.companyLogo
+      );
+      toast.success(
+        pendingCounts.length > 0
+          ? `Folha de Contagem Manual em PDF (${itemsToPrint.length} itens) gerada com sucesso!`
+          : `Folha de Contagem Completa do Estoque em PDF (${itemsToPrint.length} itens) gerada com sucesso!`
+      );
+    } catch (err: any) {
+      console.error('Erro ao gerar PDF de contagem:', err);
+      toast.error(`Erro ao gerar PDF de contagem: ${err?.message || 'Tente novamente.'}`);
+    }
   };
 
   // Auto-detect mobile size or user agent (e.g. mobile phones or rugged data collectors)
@@ -341,10 +368,13 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
     setSelectedPickingOrderIds([]);
   };
 
+  const hasActivePickingItems = (order: any) =>
+    (Array.isArray(order?.items) ? order.items : []).some((it: any) => (Number(it?.quantity) || 0) > 0);
+
   // Total de pedidos ativos na fila de separação (Aprovados + Em Separação)
   const totalActivePickingCount = filteredOrders.filter(o => {
     const s = (o.status || '').toLowerCase().trim();
-    return s === 'approved' || s === 'picking';
+    return (s === 'approved' || s === 'picking') && hasActivePickingItems(o);
   }).length;
 
   const pickingCitiesOrders = filteredOrders
@@ -353,11 +383,11 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
 
       // 1. Filtro de Status
       if (pickingStatusFilter === 'active') {
-        if (s !== 'approved' && s !== 'picking') return false;
+        if ((s !== 'approved' && s !== 'picking') || !hasActivePickingItems(o)) return false;
       } else if (pickingStatusFilter === 'approved') {
-        if (s !== 'approved') return false;
+        if (s !== 'approved' || !hasActivePickingItems(o)) return false;
       } else if (pickingStatusFilter === 'picking') {
-        if (s !== 'picking') return false;
+        if (s !== 'picking' || !hasActivePickingItems(o)) return false;
       } else if (pickingStatusFilter === 'picked') {
         if (s !== 'picked') return false;
       } else if (pickingStatusFilter === 'pending') {
@@ -499,8 +529,17 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
 
   const handleBatchPrintPickingPDF = () => {
     if (selectedPickingOrderIds.length === 0) return;
-    const selectedOrders = branchOrders.filter(o => selectedPickingOrderIds.includes(o.id));
-    if (selectedOrders.length === 0) return;
+    const selectedOrders = branchOrders
+      .filter(o => selectedPickingOrderIds.includes(o.id))
+      .map(o => ({
+        ...o,
+        items: (Array.isArray(o.items) ? o.items : []).filter((it: any) => (Number(it?.quantity) || 0) > 0),
+      }))
+      .filter(o => o.items.length > 0);
+    if (selectedOrders.length === 0) {
+      toast.info('Nenhum dos pedidos selecionados possui itens com quantidade maior que zero para separação.');
+      return;
+    }
 
     const firstBranch = findBranch(selectedOrders[0].branchId);
     generateManualPickingPDF(
@@ -646,13 +685,14 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                   description="Exporte os pedidos em fila de separação para impressão ou conferência offline."
                   data={pickingCitiesOrders.map(o => {
                     const branch = findBranch(o.branchId);
-                    const totalQty = o.items.reduce((sum, item) => sum + item.quantity, 0);
+                    const activeItems = (Array.isArray(o.items) ? o.items : []).filter((it: any) => (Number(it?.quantity) || 0) > 0);
+                    const totalQty = activeItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
                     return {
                       IDPedido: o.id.toUpperCase(),
                       FilialDestino: branch?.name || 'N/A',
                       Cidade: branch?.location || 'N/A',
                       TotalPecas: totalQty,
-                      VariedadeItens: o.items.length,
+                      VariedadeItens: activeItems.length,
                       DataAprovacao: o.createdAt ? new Date(o.createdAt).toLocaleDateString('pt-BR') : 'N/A',
                       Status: o.status === 'picking' ? 'Em Separação' : o.status === 'approved' ? 'Aguardando Início' : o.status === 'picked' ? 'Separado' : o.status === 'rejected' ? 'Cancelado' : o.status
                     };
@@ -887,7 +927,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                   <TableBody>
                     {paginatedPickingOrders.map(order => {
                       const branch = findBranch(order.branchId);
-                      const safeItems = Array.isArray(order.items) ? order.items : [];
+                      const safeItems = (Array.isArray(order.items) ? order.items : []).filter((it: any) => (Number(it?.quantity) || 0) > 0);
                       const totalQty = safeItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
                       const isSelected = selectedPickingOrderIds.includes(order.id);
                       const isDistribution = order.orderType === 'distribution' || (order.notes && order.notes.toLowerCase().includes('distribuição'));
@@ -1153,15 +1193,17 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                             </div>
 
                             <div className="bg-slate-950/30 p-2.5 text-xs rounded border border-slate-850/40 divide-y divide-slate-850/20">
-                              {order.items.map((item: any, sIdx: number) => {
-                                const p = findProductHelper(products, item.productId);
-                                return (
-                                  <div key={sIdx} className="flex justify-between py-1.5 first:pt-0 last:pb-0 font-medium">
-                                    <span className="text-slate-400 break-words pr-2">{getProductName(products, item.productId, p?.name)}</span>
-                                    <span className="text-white font-bold">{item.quantity} {p?.unit || 'un'}</span>
-                                  </div>
-                                );
-                              })}
+                              {(Array.isArray(order.items) ? order.items : [])
+                                .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+                                .map((item: any, sIdx: number) => {
+                                  const p = findProductHelper(products, item.productId);
+                                  return (
+                                    <div key={sIdx} className="flex justify-between py-1.5 first:pt-0 last:pb-0 font-medium">
+                                      <span className="text-slate-400 break-words pr-2">{getProductName(products, item.productId, p?.name)}</span>
+                                      <span className="text-white font-bold">{item.quantity} {p?.unit || 'un'}</span>
+                                    </div>
+                                  );
+                                })}
                             </div>
 
                             <div className="flex flex-col gap-2 pt-2 border-t border-slate-800/50">
@@ -1464,12 +1506,16 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
               <div className="flex items-center gap-3">
                 <Button 
                   onClick={handleDownloadManualCountPDF}
-                  disabled={pendingCounts.length === 0}
+                  disabled={pendingCounts.length === 0 && products.length === 0}
                   className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs h-10 px-4 rounded-lg shadow-lg shadow-cyan-500/20 border-none flex items-center gap-2 transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   title="Baixar folha oficial para contagem física manual em PDF com checkpoints e campos para anotação a caneta"
                 >
                   <FileDown size={16} />
-                  <span>Baixar PDF Contagem Manual ({pendingCounts.length})</span>
+                  <span>
+                    {pendingCounts.length > 0
+                      ? `Baixar PDF Contagem Manual (${pendingCounts.length})`
+                      : `Gerar PDF Contagem (${products.length})`}
+                  </span>
                 </Button>
 
                 <Button
@@ -1785,9 +1831,11 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                         variant="outline"
                         onClick={() => {
                           const allPicked: Record<string, string> = {};
-                          currentOrderAndState.items.forEach((item: any) => {
-                            allPicked[item.productId] = String(item.quantity);
-                          });
+                          (Array.isArray(currentOrderAndState.items) ? currentOrderAndState.items : [])
+                            .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+                            .forEach((item: any) => {
+                              allPicked[item.productId] = String(item.quantity);
+                            });
                           setPickedQuantities(allPicked);
                           toast.success("Todos os itens marcados como separados!");
                         }}
@@ -1801,7 +1849,9 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                   {isCollectorModeActive ? (
                     /* 📱 MOBILE / RUN-TIME COLETOR OPTIMIZED VIEW */
                     <div className="space-y-4">
-                      {currentOrderAndState.items.map((item: any, idx: number) => {
+                      {(Array.isArray(currentOrderAndState.items) ? currentOrderAndState.items : [])
+                        .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+                        .map((item: any, idx: number) => {
                         const product = findProduct(item.productId);
                         const pickedQtyVal = pickedQuantities[item.productId] ?? '';
                         const parsedQty = Number(pickedQtyVal);
@@ -1953,7 +2003,9 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {currentOrderAndState.items.map((item: any, idx: number) => {
+                          {(Array.isArray(currentOrderAndState.items) ? currentOrderAndState.items : [])
+                            .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+                            .map((item: any, idx: number) => {
                             const product = findProduct(item.productId);
                             const pickedQtyVal = pickedQuantities[item.productId] ?? '';
                             const isFilled = pickedQtyVal !== '' && Number(pickedQtyVal) > 0;
@@ -2706,36 +2758,38 @@ function OrderCard({ order, onAction, actionLabel, icon, showItems = false, onPr
       </CardHeader>
       <CardContent className="space-y-6 pt-6">
         <div className="flex justify-between items-center text-xs font-bold uppercase tracking-widest">
-          <span className="text-slate-500">Itens: <span className="text-cyan-400">{order.items.length}</span></span>
+          <span className="text-slate-500">Itens: <span className="text-cyan-400">{(Array.isArray(order.items) ? order.items : []).filter((it: any) => (Number(it?.quantity) || 0) > 0).length}</span></span>
           <span className="text-slate-500">{new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         </div>
 
         {showItems && (
           <div className="bg-slate-800/40 rounded-lg p-4 space-y-3 border border-slate-700/30">
             <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2">Lista de Picking</p>
-            {order.items.map((item: any, i: number) => {
-              const product = findProductHelper(products, item.productId);
-              return (
-                <div key={i} className="flex justify-between items-center text-sm border-b border-slate-700/30 pb-3 last:border-0 last:pb-0">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-md bg-slate-900 overflow-hidden border border-slate-800">
-                      {product?.image ? (
-                        <img src={product.image} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-slate-700">
-                          <Package size={18} />
-                        </div>
-                      )}
+            {(Array.isArray(order.items) ? order.items : [])
+              .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+              .map((item: any, i: number) => {
+                const product = findProductHelper(products, item.productId);
+                return (
+                  <div key={i} className="flex justify-between items-center text-sm border-b border-slate-700/30 pb-3 last:border-0 last:pb-0">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-md bg-slate-900 overflow-hidden border border-slate-800">
+                        {product?.image ? (
+                          <img src={product.image} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-slate-700">
+                            <Package size={18} />
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-col">
+                        <span className="font-bold text-slate-200">{getProductName(products, item.productId, product?.name)}</span>
+                        <span className="text-[10px] font-mono text-slate-500">{getProductCode(products, item.productId, product?.code)}</span>
+                      </div>
                     </div>
-                    <div className="flex flex-col">
-                      <span className="font-bold text-slate-200">{getProductName(products, item.productId, product?.name)}</span>
-                      <span className="text-[10px] font-mono text-slate-500">{getProductCode(products, item.productId, product?.code)}</span>
-                    </div>
+                    <span className="font-black text-white bg-slate-800 px-3 py-1 rounded-lg border border-slate-700">{item.quantity} {product?.unit || 'un'}</span>
                   </div>
-                  <span className="font-black text-white bg-slate-800 px-3 py-1 rounded-lg border border-slate-700">{item.quantity} {product?.unit || 'un'}</span>
-                </div>
-              );
-            })}
+                );
+              })}
           </div>
         )}
 

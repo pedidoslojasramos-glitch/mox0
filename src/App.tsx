@@ -30,7 +30,8 @@ import {
   XCircle,
   RotateCw,
   MapPin,
-  Database
+  Database,
+  BarChart3
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -56,6 +57,7 @@ import BranchModule from './modules/BranchModule';
 import SettingsModule from './modules/SettingsModule';
 import OutboundModule from './modules/OutboundModule';
 import LimitsModule from './modules/LimitsModule';
+import BranchConsumptionModule from './modules/BranchConsumptionModule';
 import Login from './components/Login';
 import Vignette from './components/Vignette';
 
@@ -84,7 +86,7 @@ export default function App() {
   const [showLoginPendingAlert, setShowLoginPendingAlert] = useState<boolean>(false);
 
   // Calculate pending process statistics across the system
-  const pickingCount = branchOrders.filter(o => o.status === 'approved' || o.status === 'picking').length;
+  const pickingCount = branchOrders.filter(o => (o.status === 'approved' || o.status === 'picking') && (o.items || []).some(it => (Number(it?.quantity) || 0) > 0)).length;
   const faturamentoCount = branchOrders.filter(o => o.status === 'picked').length;
   const approvalCount = branchOrders.filter(o => o.status === 'pending' || o.status === 'discrepancy').length;
   const receivingCount = purchaseOrders.filter(o => o.status === 'approved' || o.status === 'pending').length;
@@ -212,6 +214,7 @@ export default function App() {
 
   const menuSections = [
     { id: 'dashboard', label: 'Painel Geral', icon: LayoutDashboard, roles: ['admin', 'logistics', 'branch'] },
+    { id: 'consumption', label: 'Consumo das Filiais', icon: BarChart3, roles: ['admin', 'logistics'] },
     
     { 
       id: 'admin', 
@@ -278,6 +281,8 @@ export default function App() {
     switch (activeTab) {
       case 'dashboard':
         return <DashboardOverview setActiveTab={setActiveTab} />;
+      case 'consumption':
+        return <BranchConsumptionModule />;
       case 'limits':
         return <LimitsModule />;
       case 'settings':

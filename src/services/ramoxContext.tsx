@@ -427,24 +427,28 @@ export function useRamox() {
               let orderType = o.order_type || o.orderType;
 
               if (rawItems && typeof rawItems === 'object' && !Array.isArray(rawItems) && Array.isArray(rawItems.orderItems)) {
-                safeItems = rawItems.orderItems.map((it: any) => {
-                  const prod = findProductHelper(updated.products, it.productId);
-                  return {
-                    productId: prod ? prod.id : it.productId,
-                    quantity: Number(it.quantity) || 0
-                  };
-                });
+                safeItems = rawItems.orderItems
+                  .map((it: any) => {
+                    const prod = findProductHelper(updated.products, it.productId);
+                    return {
+                      productId: prod ? prod.id : it.productId,
+                      quantity: Number(it.quantity) || 0
+                    };
+                  })
+                  .filter((it: any) => it.quantity > 0);
                 if (!orderNotes && rawItems.notes) orderNotes = rawItems.notes;
                 if (!orderRecipient && rawItems.recipientName) orderRecipient = rawItems.recipientName;
                 if (!orderType && rawItems.orderType) orderType = rawItems.orderType;
               } else if (Array.isArray(rawItems)) {
-                safeItems = rawItems.map((it: any) => {
-                  const prod = findProductHelper(updated.products, it.productId);
-                  return {
-                    productId: prod ? prod.id : it.productId,
-                    quantity: Number(it.quantity) || 0
-                  };
-                });
+                safeItems = rawItems
+                  .map((it: any) => {
+                    const prod = findProductHelper(updated.products, it.productId);
+                    return {
+                      productId: prod ? prod.id : it.productId,
+                      quantity: Number(it.quantity) || 0
+                    };
+                  })
+                  .filter((it: any) => it.quantity > 0);
               }
 
               return {
@@ -1364,6 +1368,16 @@ export function useRamox() {
         updateData.approvedBy = approvedBy;
         updateData.approvedAt = new Date().toISOString();
       }
+      if (status === 'approved' || status === 'picking') {
+        const cleanedItems = (targetOrder.items || []).filter(i => (Number(i.quantity) || 0) > 0);
+        if (cleanedItems.length !== (targetOrder.items || []).length) {
+          updateData.items = cleanedItems;
+          updateData.totalValue = cleanedItems.reduce((acc, item) => {
+            const prod = findProductHelper(prev.products, item.productId);
+            return acc + (prod ? prod.price * item.quantity : 0);
+          }, 0);
+        }
+      }
 
       let updatedProducts = prev.products;
 
@@ -1412,6 +1426,17 @@ export function useRamox() {
             updatePayload.approved_by = approvedBy;
             updatePayload.approved_at = new Date().toISOString();
           }
+          if (affectedOrder && (status === 'approved' || status === 'picking')) {
+            const rawItems = (affectedOrder as BranchOrder).items || [];
+            const cleanedItems = rawItems.filter(i => (Number(i.quantity) || 0) > 0);
+            if (cleanedItems.length !== rawItems.length) {
+              updatePayload.items = cleanedItems;
+              updatePayload.total_value = cleanedItems.reduce((acc, item) => {
+                const prod = findProductHelper(updatedProductsList || state.products, item.productId);
+                return acc + (prod ? prod.price * item.quantity : 0);
+              }, 0);
+            }
+          }
           await Promise.allSettled([
             client.from('branch_orders').update(updatePayload).eq('id', targetUUID),
             client.from('branch_orders').update(updatePayload).eq('id', id)
@@ -1451,6 +1476,16 @@ export function useRamox() {
         if (status === 'approved' && approvedBy) {
           updateData.approvedBy = approvedBy;
           updateData.approvedAt = nowIso;
+        }
+        if (status === 'approved' || status === 'picking') {
+          const cleanedItems = (o.items || []).filter(i => (Number(i.quantity) || 0) > 0);
+          if (cleanedItems.length !== (o.items || []).length) {
+            updateData.items = cleanedItems;
+            updateData.totalValue = cleanedItems.reduce((acc, item) => {
+              const prod = findProductHelper(updatedProducts, item.productId);
+              return acc + (prod ? prod.price * item.quantity : 0);
+            }, 0);
+          }
         }
 
         // Adjust reserved stock if rejecting or reactivating
@@ -2033,26 +2068,34 @@ export function useRamox() {
       warehouseQuantityAtRequest: product.currentStock
     };
 
-    setState(prev => ({
-      ...prev,
-      inventoryCounts: [
-        ...prev.inventoryCounts.filter(c => (c.productId !== product.id && toValidUUID(c.productId) !== toValidUUID(product.id)) || c.status !== 'pending'),
-        newCount
-      ]
-    }));
+    setState(prev => {
+      const updated = {
+        ...prev,
+        inventoryCounts: [
+          ...prev.inventoryCounts.filter(c => (c.productId !== product.id && toValidUUID(c.productId) !== toValidUUID(product.id)) || c.status !== 'pending'),
+          newCount
+        ]
+      };
+      mockDb.save(updated);
+      return updated;
+    });
 
     const client = getSupabase();
     if (client) {
       (async () => {
         try {
-          await client.from('inventory_counts').upsert({
+          const { error } = await client.from('inventory_counts').upsert({
             id: toValidUUID(newCount.id),
             product_id: toValidUUID(product.id),
             requested_at: newCount.requestedAt,
             status: 'pending',
             warehouse_quantity_at_request: product.currentStock
           });
-          scheduleTargetedRefresh(['inventory_counts']);
+          if (error) {
+            console.warn('Supabase requestInventoryCount err:', error);
+          } else {
+            scheduleTargetedRefresh(['inventory_counts']);
+          }
         } catch (e) {
           console.warn('Supabase requestInventoryCount err:', e);
         }
@@ -2070,18 +2113,23 @@ export function useRamox() {
       warehouseQuantityAtRequest: product.currentStock
     }));
 
-    setState(prev => ({
-      ...prev,
-      inventoryCounts: [
-        ...prev.inventoryCounts.filter(c => c.status !== 'pending'),
-        ...newCounts
-      ]
-    }));
+    setState(prev => {
+      const updated = {
+        ...prev,
+        inventoryCounts: [
+          ...prev.inventoryCounts.filter(c => c.status !== 'pending'),
+          ...newCounts
+        ]
+      };
+      mockDb.save(updated);
+      return updated;
+    });
 
     const client = getSupabase();
-    if (client) {
+    if (client && newCounts.length > 0) {
       (async () => {
         try {
+          await client.from('inventory_counts').delete().eq('status', 'pending');
           const rows = newCounts.map(c => ({
             id: toValidUUID(c.id),
             product_id: toValidUUID(c.productId),
@@ -2089,8 +2137,12 @@ export function useRamox() {
             status: 'pending',
             warehouse_quantity_at_request: c.warehouseQuantityAtRequest
           }));
-          await client.from('inventory_counts').upsert(rows);
-          scheduleTargetedRefresh(['inventory_counts']);
+          const { error } = await client.from('inventory_counts').upsert(rows);
+          if (error) {
+            console.warn('Supabase requestGeneralInventoryCount err:', error);
+          } else {
+            scheduleTargetedRefresh(['inventory_counts']);
+          }
         } catch (e) {
           console.warn('Supabase requestGeneralInventoryCount err:', e);
         }
@@ -2107,7 +2159,7 @@ export function useRamox() {
         (p.id === count.productId || toValidUUID(p.id) === toValidUUID(count.productId)) ? { ...p, currentStock: quantity } : p
       );
 
-      return {
+      const updated = {
         ...prev,
         products: updatedProducts,
         inventoryCounts: prev.inventoryCounts.map(c => 
@@ -2116,6 +2168,8 @@ export function useRamox() {
             : c
         )
       };
+      mockDb.save(updated);
+      return updated;
     });
 
     const client = getSupabase();
@@ -2138,12 +2192,16 @@ export function useRamox() {
   };
 
   const cancelInventoryCount = (countId: string) => {
-    setState(prev => ({
-      ...prev,
-      inventoryCounts: prev.inventoryCounts.filter(c => 
-        c.id !== countId && toValidUUID(c.id) !== toValidUUID(countId)
-      )
-    }));
+    setState(prev => {
+      const updated = {
+        ...prev,
+        inventoryCounts: prev.inventoryCounts.filter(c => 
+          c.id !== countId && toValidUUID(c.id) !== toValidUUID(countId)
+        )
+      };
+      mockDb.save(updated);
+      return updated;
+    });
 
     const client = getSupabase();
     if (client) {
@@ -2163,17 +2221,23 @@ export function useRamox() {
   };
 
   const cancelAllPendingInventoryCounts = () => {
-    setState(prev => ({
-      ...prev,
-      inventoryCounts: prev.inventoryCounts.filter(c => c.status !== 'pending')
-    }));
+    setState(prev => {
+      const updated = {
+        ...prev,
+        inventoryCounts: prev.inventoryCounts.filter(c => c.status !== 'pending')
+      };
+      mockDb.save(updated);
+      return updated;
+    });
 
     const client = getSupabase();
     if (client) {
       (async () => {
         try {
-          await client.from('inventory_counts').delete().eq('status', 'pending');
-          scheduleTargetedRefresh(['inventory_counts']);
+          const { error } = await client.from('inventory_counts').delete().eq('status', 'pending');
+          if (!error) {
+            scheduleTargetedRefresh(['inventory_counts']);
+          }
         } catch (e) {
           console.warn('Supabase cancelAllPendingInventoryCounts err:', e);
         }
@@ -2378,6 +2442,9 @@ export function useRamox() {
 
   const updateBranchOrderItems = (id: string, items: { productId: string, quantity: number }[]) => {
     const targetUUID = toValidUUID(id);
+    const sanitizedItems = (items || [])
+      .map(i => ({ ...i, quantity: Math.max(0, Number(i.quantity) || 0) }))
+      .filter(i => i.quantity > 0);
 
     let updatedProductsList: Product[] | null = null;
     const changedProductIds = new Set<string>();
@@ -2398,7 +2465,7 @@ export function useRamox() {
         order.items.forEach(i => oldMap.set(i.productId, (oldMap.get(i.productId) || 0) + i.quantity));
 
         const newMap = new Map<string, number>();
-        items.forEach(i => newMap.set(i.productId, (newMap.get(i.productId) || 0) + i.quantity));
+        sanitizedItems.forEach(i => newMap.set(i.productId, (newMap.get(i.productId) || 0) + i.quantity));
 
         const allProductIds = new Set([...oldMap.keys(), ...newMap.keys()]);
 
@@ -2421,14 +2488,14 @@ export function useRamox() {
 
       updatedProductsList = updatedProducts;
 
-      const totalValue = items.reduce((acc, item) => {
+      const totalValue = sanitizedItems.reduce((acc, item) => {
         const product = updatedProducts.find(p => p.id === item.productId);
         return acc + (product ? product.price * item.quantity : 0);
       }, 0);
 
       const updatedOrders = prev.branchOrders.map(o => 
         (o.id === order.id || o.id === id || toValidUUID(o.id) === targetUUID)
-          ? { ...o, items, totalValue } 
+          ? { ...o, items: sanitizedItems, totalValue } 
           : o
       );
 
@@ -2443,13 +2510,13 @@ export function useRamox() {
     if (client) {
       (async () => {
         try {
-          const totalValue = items.reduce((acc, item) => {
+          const totalValue = sanitizedItems.reduce((acc, item) => {
             const product = findProductHelper(state.products, item.productId);
             return acc + (product ? product.price * item.quantity : 0);
           }, 0);
-          const { error } = await client.from('branch_orders').update({ items, total_value: totalValue }).eq('id', targetUUID);
+          const { error } = await client.from('branch_orders').update({ items: sanitizedItems, total_value: totalValue }).eq('id', targetUUID);
           if (error) {
-            await client.from('branch_orders').update({ items, total_value: totalValue }).eq('id', id);
+            await client.from('branch_orders').update({ items: sanitizedItems, total_value: totalValue }).eq('id', id);
           }
 
           if (updatedProductsList && changedProductIds.size > 0) {

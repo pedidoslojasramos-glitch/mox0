@@ -44,7 +44,8 @@ import {
   User,
   FileDown,
   Save,
-  RotateCw
+  RotateCw,
+  ArrowUpDown
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -251,6 +252,9 @@ export default function AdminModule({ initialTab }: { initialTab?: string }) {
   );
 }
 
+type InventoryStatusFilter = 'all' | 'healthy' | 'low' | 'out' | 'pending_count';
+type InventorySortOption = 'critical_first' | 'stock_asc' | 'stock_desc' | 'value_desc' | 'name_asc';
+
 function InventoryTab() {
   const { 
     products, 
@@ -265,39 +269,122 @@ function InventoryTab() {
   } = useRamoxContext();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<InventoryStatusFilter>('all');
+  const [sortBy, setSortBy] = useState<InventorySortOption>('critical_first');
   const [currentPage, setCurrentPage] = useState(1);
 
   const pendingCounts = (inventoryCounts || []).filter(c => c.status === 'pending');
+  const pendingCountProductIds = new Set(pendingCounts.map(c => c.productId));
   
   const [editingInventoryProduct, setEditingInventoryProduct] = useState<Product | null>(null);
   const [isInventoryEditOpen, setIsInventoryEditOpen] = useState(false);
-  
-  const totalItems = products.reduce((acc, p) => acc + p.currentStock, 0);
-  const totalValue = products.reduce((acc, p) => acc + (p.currentStock * p.price), 0);
-  const lowStockItems = products.filter(p => p.currentStock <= p.minStock);
-  const outOfStock = products.filter(p => p.currentStock === 0);
 
-  const effectiveSearch = searchTerm || globalSearch;
-  const filteredProducts = products.filter(p => {
-    const matchesSearch = p.name.toLowerCase().includes(effectiveSearch.toLowerCase()) || 
-                          p.code.toLowerCase().includes(effectiveSearch.toLowerCase());
-    const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
-    return matchesSearch && matchesCategory;
-  });
+  const categories = React.useMemo(() => {
+    const set = new Set<string>(productClassifications || []);
+    (products || []).forEach(p => {
+      if (p?.category?.trim()) set.add(p.category.trim());
+    });
+    return Array.from(set).sort();
+  }, [productClassifications, products]);
+  
+  const totalItems = products.reduce((acc, p) => acc + (Number(p.currentStock) || 0), 0);
+  const totalValue = products.reduce((acc, p) => acc + ((Number(p.currentStock) || 0) * (Number(p.price) || 0)), 0);
+  const activeStockSkus = products.filter(p => p.currentStock > 0).length;
+  const outOfStock = products.filter(p => p.currentStock <= 0);
+  const belowMinOnly = products.filter(p => p.currentStock > 0 && p.currentStock <= p.minStock);
+  const healthyProducts = products.filter(p => p.currentStock > p.minStock);
+  const pendingCountProducts = products.filter(p => pendingCountProductIds.has(p.id));
+
+  const totalSkuCount = products.length || 1;
+  const healthyRatio = (healthyProducts.length / totalSkuCount) * 100;
+  const lowRatio = (belowMinOnly.length / totalSkuCount) * 100;
+  const outRatio = (outOfStock.length / totalSkuCount) * 100;
+
+  const effectiveSearch = (searchTerm || globalSearch || '').trim();
+
+  const filteredProducts = React.useMemo(() => {
+    const q = effectiveSearch.toLowerCase();
+    const list = products.filter(p => {
+      const matchesSearch = !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.code.toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q);
+      const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
+      if (!matchesSearch || !matchesCategory) return false;
+
+      if (statusFilter === 'out') return p.currentStock <= 0;
+      if (statusFilter === 'low') return p.currentStock > 0 && p.currentStock <= p.minStock;
+      if (statusFilter === 'healthy') return p.currentStock > p.minStock;
+      if (statusFilter === 'pending_count') return pendingCountProductIds.has(p.id);
+      return true;
+    });
+
+    const getSeverityRank = (p: Product) => {
+      if (p.currentStock <= 0) return 0;
+      if (p.currentStock <= p.minStock) return 1;
+      return 2;
+    };
+
+    return [...list].sort((a, b) => {
+      switch (sortBy) {
+        case 'stock_asc':
+          return a.currentStock - b.currentStock || a.name.localeCompare(b.name, 'pt-BR');
+        case 'stock_desc':
+          return b.currentStock - a.currentStock || a.name.localeCompare(b.name, 'pt-BR');
+        case 'value_desc':
+          return (b.currentStock * b.price) - (a.currentStock * a.price);
+        case 'name_asc':
+          return a.name.localeCompare(b.name, 'pt-BR');
+        case 'critical_first':
+        default: {
+          const rankDiff = getSeverityRank(a) - getSeverityRank(b);
+          if (rankDiff !== 0) return rankDiff;
+          return a.currentStock - b.currentStock || a.name.localeCompare(b.name, 'pt-BR');
+        }
+      }
+    });
+  }, [products, effectiveSearch, selectedCategory, statusFilter, sortBy, pendingCountProductIds]);
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [effectiveSearch, selectedCategory]);
+  }, [effectiveSearch, selectedCategory, statusFilter, sortBy]);
 
-  const paginatedProducts = filteredProducts.slice((currentPage - 1) * 15, currentPage * 15);
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / 20));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedProducts = filteredProducts.slice((safePage - 1) * 20, safePage * 20);
+
+  const sortLabels: Record<InventorySortOption, string> = {
+    critical_first: 'Críticos primeiro',
+    stock_asc: 'Menor estoque',
+    stock_desc: 'Maior estoque',
+    value_desc: 'Maior valor em estoque',
+    name_asc: 'Nome (A–Z)',
+  };
+
+  const resetInventoryFilters = () => {
+    setSearchTerm('');
+    setSelectedCategory('all');
+    setStatusFilter('all');
+    setSortBy('critical_first');
+  };
 
   return (
-    <div className="space-y-8">
-      <div className="flex justify-between items-center">
-        <div className="flex flex-col gap-1">
-          <p className="text-sm text-slate-400">Visão geral da saúde do seu estoque.</p>
+    <div className="space-y-4">
+      {/* Top Action Strip */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="text-sm sm:text-base text-slate-400">
+          Visão consolidada do estoque central
+          <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
+          <span className="font-mono tabular-nums text-slate-200 font-medium">{filteredProducts.length} SKU(s)</span>
+          {pendingCounts.length > 0 && (
+            <>
+              <span aria-hidden="true" className="mx-2 text-slate-600">·</span>
+              <span className="text-amber-400 font-semibold tabular-nums">{pendingCounts.length} contagem(ns) pendente(s)</span>
+            </>
+          )}
         </div>
-        <div className="flex items-center gap-3">
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <ExportExcelModal
             title="Exportar Análise de Estoque Central"
             description="Exporte a relação de estoque com valores, saldo e alertas de reposição."
@@ -308,11 +395,13 @@ function InventoryTab() {
               PrecoUnitario: p.price,
               EstoqueAtual: p.currentStock,
               EstoqueMinimo: p.minStock,
-              ValorTotalEstoque: p.currentStock * p.price,
-              StatusEstoque: p.currentStock === 0 ? 'Sem Estoque' : p.currentStock <= p.minStock ? 'Estoque Crítico' : 'Normal'
+              ValorTotalEstoque: Number((p.currentStock * p.price).toFixed(2)),
+              StatusEstoque: p.currentStock <= 0 ? 'Sem Estoque' : p.currentStock <= p.minStock ? 'Abaixo do Mínimo' : 'Saudável'
             }))}
             defaultFilename="estoque_central"
             sheetName="Estoque"
+            triggerText="Exportar Excel"
+            className="border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white h-10 px-4 text-sm whitespace-nowrap shrink-0"
             columns={[
               { key: 'Codigo', label: 'Código' },
               { key: 'Nome', label: 'Nome do Produto' },
@@ -324,8 +413,10 @@ function InventoryTab() {
               { key: 'StatusEstoque', label: 'Situação' },
             ]}
           />
+
           <Button 
-            className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 h-11 px-5 rounded-lg shadow-lg shadow-cyan-500/20 font-bold transition-all hover:scale-[1.02] border-none flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            type="button"
+            className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 h-10 px-4 rounded-lg font-bold text-sm transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             disabled={pendingCounts.length === 0 && filteredProducts.length === 0}
             onClick={() => {
               const itemsToPrint = pendingCounts.length > 0
@@ -357,266 +448,403 @@ function InventoryTab() {
             }}
             title="Baixar folha oficial para contagem física manual em PDF com checkpoints e campos para anotação a caneta"
           >
-            <FileDown size={18} />
+            <FileDown size={16} />
             <span>
               {pendingCounts.length > 0
-                ? `Baixar PDF Contagem Manual (${pendingCounts.length})`
-                : `Gerar PDF Contagem (${filteredProducts.length})`}
+                ? `PDF Contagem (${pendingCounts.length})`
+                : `PDF Contagem (${filteredProducts.length})`}
             </span>
           </Button>
+
           <Button 
+            type="button"
             variant="outline"
-            className="border-rose-500/30 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 h-11 px-4 rounded-lg font-bold transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            disabled={pendingCounts.length === 0}
-            onClick={() => {
-              cancelAllPendingInventoryCounts();
-              toast.info('Todas as contagens de inventário pendentes foram canceladas.');
-            }}
-            title="Cancelar todas as solicitações de contagem pendentes"
-          >
-            <XCircle size={18} />
-            <span>Cancelar Contagens ({pendingCounts.length})</span>
-          </Button>
-          <Button 
-            className="bg-slate-900 hover:bg-slate-800 text-white h-11 px-6 rounded-lg shadow-lg font-bold transition-all hover:scale-[1.02] border-none"
+            className="bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200 hover:text-white h-10 px-4 rounded-lg font-semibold text-sm transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             onClick={() => {
               requestGeneralInventoryCount();
               toast.success('Contagem geral solicitada para todos os produtos!');
             }}
           >
-            <ClipboardList size={18} className="mr-2" /> Solicitar Contagem Geral
+            <ClipboardList size={16} className="text-cyan-400" />
+            <span>Contagem Geral</span>
           </Button>
+
+          {pendingCounts.length > 0 && (
+            <Button 
+              type="button"
+              variant="outline"
+              className="bg-slate-900 border-rose-500/30 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 h-10 px-4 rounded-lg font-semibold text-sm transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => {
+                cancelAllPendingInventoryCounts();
+                toast.info('Todas as contagens de inventário pendentes foram canceladas.');
+              }}
+              title="Cancelar todas as solicitações de contagem pendentes"
+            >
+              <XCircle size={16} />
+              <span>Cancelar Contagens ({pendingCounts.length})</span>
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <Card className="border-slate-800 bg-slate-900/40 shadow-xl backdrop-blur-md">
-          <CardContent className="p-6">
-            <p className="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">Total em Peças</p>
-            <h3 className="text-3xl font-bold text-white mt-2">{totalItems?.toLocaleString() || '0'}</h3>
-          </CardContent>
-        </Card>
-        <Card className="border-slate-800 bg-slate-900/40 shadow-xl backdrop-blur-md">
-          <CardContent className="p-6">
-            <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest">Valor em Estoque</p>
-            <h3 className="text-3xl font-bold text-white mt-2">R$ {totalValue?.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) || '0,00'}</h3>
-          </CardContent>
-        </Card>
-        <Card className="border-slate-800 bg-slate-900/40 shadow-xl backdrop-blur-md">
-          <CardContent className="p-6">
-            <p className="text-[10px] font-bold text-amber-400 uppercase tracking-widest">Abaixo do Mínimo</p>
-            <h3 className="text-3xl font-bold text-white mt-2">{lowStockItems.length} itens</h3>
-          </CardContent>
-        </Card>
-        <Card className="border-slate-800 bg-slate-900/40 shadow-xl backdrop-blur-md">
-          <CardContent className="p-6">
-            <p className="text-[10px] font-bold text-rose-400 uppercase tracking-widest">Sem Estoque</p>
-            <h3 className="text-3xl font-bold text-white mt-2">{outOfStock.length} itens</h3>
-          </CardContent>
-        </Card>
+      {/* 4 KPI Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-1">
+          <span className="text-sm font-medium text-slate-400">Total em Peças</span>
+          <div className="text-2xl font-bold text-white font-mono tabular-nums">
+            {totalItems.toLocaleString('pt-BR')} un
+          </div>
+          <div className="text-sm text-slate-400 tabular-nums">
+            {products.length} SKU(s) no catálogo
+          </div>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-1">
+          <span className="text-sm font-medium text-slate-400">Valor em Estoque</span>
+          <div className="text-2xl font-bold text-emerald-400 font-mono tabular-nums">
+            R$ {totalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </div>
+          <div className="text-sm text-slate-400 tabular-nums">
+            {activeStockSkus} SKU(s) com saldo disponível
+          </div>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-1">
+          <span className="text-sm font-medium text-slate-400">Abaixo do Mínimo</span>
+          <div className="text-2xl font-bold text-amber-400 font-mono tabular-nums">
+            {belowMinOnly.length} {belowMinOnly.length === 1 ? 'item' : 'itens'}
+          </div>
+          <div className="text-sm text-slate-400 tabular-nums">
+            {belowMinOnly.length === 0 ? 'Nenhum item em alerta' : 'Reposição recomendada'}
+          </div>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-1">
+          <span className="text-sm font-medium text-slate-400">Sem Estoque (Zerados)</span>
+          <div className="text-2xl font-bold text-rose-400 font-mono tabular-nums">
+            {outOfStock.length} {outOfStock.length === 1 ? 'item' : 'itens'}
+          </div>
+          <div className="text-sm text-slate-400 tabular-nums">
+            {outOfStock.length === 0 ? 'Sem ruptura no estoque' : 'Atenção imediata de compra'}
+          </div>
+        </div>
       </div>
 
-      <Card className="border-none shadow-sm">
-        <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4">
-          <div className="flex flex-col gap-1 w-full md:w-auto">
-            <Button className="bg-cyan-500 hover:bg-cyan-500 text-white h-9 px-5 rounded-lg shadow-[0_0_10px_rgba(6,182,212,0.2)] font-bold border-none cursor-default w-fit">
-              Análise de Disponibilidade
-            </Button>
-            <div className="flex flex-col sm:flex-row gap-4 mt-4 w-full md:w-auto">
-              <div className="relative w-full sm:w-80 group">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                <Input 
-                  placeholder="Buscar no estoque..." 
-                  className="pl-10 bg-slate-50 border-slate-200"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
-              </div>
-              <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                <SelectTrigger className="w-full sm:w-48 bg-slate-50 border-slate-200 text-slate-700">
-                  <SelectValue placeholder="Classificação..." />
-                </SelectTrigger>
-                <SelectContent className="bg-white border-slate-200 text-slate-750">
-                  <SelectItem value="all">Todas Classificações</SelectItem>
-                  {(productClassifications || []).map(c => (
-                    <SelectItem key={c} value={c}>{c}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+      {/* Filters & Health Distribution Strip */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          {/* Segmented Status Filters */}
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg w-fit">
+            {(
+              [
+                { key: 'all', label: `Todos (${products.length})` },
+                { key: 'healthy', label: `Saudável (${healthyProducts.length})` },
+                { key: 'low', label: `Abaixo do Mínimo (${belowMinOnly.length})` },
+                { key: 'out', label: `Sem Estoque (${outOfStock.length})` },
+                { key: 'pending_count', label: `Contagem Pendente (${pendingCountProducts.length})` },
+              ] as { key: InventoryStatusFilter; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setStatusFilter(opt.key)}
+                className={`px-3.5 py-2 text-sm font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  statusFilter === opt.key
+                    ? 'bg-cyan-500 text-slate-950 font-bold'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Health Ratio Visual Bar */}
+          <div className="flex flex-col gap-1.5 min-w-[260px] xl:w-96">
+            <div className="flex items-center justify-between text-xs sm:text-sm text-slate-400 font-mono tabular-nums">
+              <span className="text-emerald-400 font-medium">{Math.round(healthyRatio)}% saudável</span>
+              <span className="text-amber-400 font-medium">{Math.round(lowRatio)}% alerta</span>
+              <span className="text-rose-400 font-medium">{Math.round(outRatio)}% zerado</span>
+            </div>
+            <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800 flex">
+              {healthyRatio > 0 && (
+                <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${healthyRatio}%` }} />
+              )}
+              {lowRatio > 0 && (
+                <div className="h-full bg-amber-500 transition-all duration-300" style={{ width: `${lowRatio}%` }} />
+              )}
+              {outRatio > 0 && (
+                <div className="h-full bg-rose-500 transition-all duration-300" style={{ width: `${outRatio}%` }} />
+              )}
             </div>
           </div>
-        </CardHeader>
-        <CardContent>
-          <div className="w-full overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Produto</TableHead>
-                <TableHead>Categoria</TableHead>
-                <TableHead>Estoque Atual</TableHead>
-                <TableHead>Estoque Mínimo</TableHead>
-                <TableHead>Nível Visual</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Sugestão de Compra</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {paginatedProducts.map((p) => {
-                const stockPercentage = Math.min(100, (p.currentStock / (p.minStock * 2)) * 100);
-                const isCritical = p.currentStock <= p.minStock;
-                const productPendingCount = pendingCounts.find(c => c.productId === p.id);
-                
-                return (
-                  <TableRow key={p.id}>
-                    <TableCell>
-                      <div className="flex items-center justify-between gap-2 group">
-                        <div>
-                          <div className="font-medium">{p.name}</div>
-                          <div className="text-xs text-slate-500 font-mono">{p.code}</div>
-                        </div>
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
-                          className="h-7 w-7 text-slate-400 hover:text-cyan-400 hover:bg-cyan-500/10 rounded-md cursor-pointer shrink-0 opacity-70 group-hover:opacity-100 transition-opacity" 
-                          title={`Editar dados de ${p.name}`}
-                          onClick={() => {
-                            setEditingInventoryProduct(p);
-                            setIsInventoryEditOpen(true);
-                          }}
-                        >
-                          <Edit size={13} />
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className="text-[10px] font-medium uppercase tracking-wider bg-slate-50">
-                        {p.category}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-bold">
-                      {p.currentStock} {p.unit}
-                    </TableCell>
-                    <TableCell className="text-slate-500">
-                      {p.minStock} {p.unit}
-                    </TableCell>
-                    <TableCell className="w-48">
-                      <div className="space-y-1.5">
-                        <div className="flex justify-between text-[10px] font-bold uppercase text-slate-400">
-                          <span>Capacidade</span>
-                          <span>{Math.round(stockPercentage)}%</span>
-                        </div>
-                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                          <div 
-                            className={`h-full transition-all ${isCritical ? 'bg-red-500' : 'bg-brand-500'}`}
-                            style={{ width: `${stockPercentage}%` }}
-                          />
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      {isCritical ? (
-                        <Badge variant="destructive" className="animate-pulse">Crítico</Badge>
-                      ) : (
-                        <Badge variant="secondary" className="bg-green-50 text-green-700 border-green-100">Saudável</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {isCritical ? (
-                        <div className="flex flex-col gap-2">
-                          <span className="text-xs font-bold text-red-600 flex items-center gap-1">
-                            <Plus size={12} /> Comprar {p.minStock * 2 - p.currentStock} {p.unit}
-                          </span>
-                          {productPendingCount ? (
-                            <div className="flex items-center gap-1.5">
-                              <Badge className="bg-amber-500/10 text-amber-500 border border-amber-500/20 text-[10px] font-bold">
-                                Contagem Pendente
-                              </Badge>
-                              <Button 
-                                variant="outline" 
-                                size="sm" 
-                                className="h-7 text-[10px] font-bold uppercase border-rose-500/30 text-rose-500 hover:bg-rose-50 hover:text-rose-600 flex items-center gap-1"
-                                onClick={() => {
-                                  cancelInventoryCount(productPendingCount.id);
-                                  toast.info(`Contagem de "${p.name}" cancelada.`);
-                                }}
-                                title="Cancelar contagem pendente deste produto"
-                              >
-                                <XCircle size={12} /> Cancelar
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button 
-                              variant="outline" 
-                              size="sm" 
-                              className="h-7 text-[10px] font-bold uppercase border-slate-200 hover:bg-slate-50"
-                              onClick={() => {
-                                requestInventoryCount(p.id);
-                                toast.success(`Contagem solicitada para: ${p.name}`);
-                              }}
-                            >
-                              Solicitar Contagem
-                            </Button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-2">
-                          <span className="text-xs text-slate-400">Estoque em conformidade</span>
-                          {productPendingCount ? (
-                            <div className="flex items-center gap-1.5">
-                              <Badge className="bg-amber-500/10 text-amber-500 border border-amber-500/20 text-[10px] font-bold">
-                                Contagem Pendente
-                              </Badge>
-                              <Button 
-                                variant="outline" 
-                                size="sm" 
-                                className="h-7 text-[10px] font-bold uppercase border-rose-500/30 text-rose-500 hover:bg-rose-50 hover:text-rose-600 flex items-center gap-1"
-                                onClick={() => {
-                                  cancelInventoryCount(productPendingCount.id);
-                                  toast.info(`Contagem de "${p.name}" cancelada.`);
-                                }}
-                                title="Cancelar contagem pendente deste produto"
-                              >
-                                <XCircle size={12} /> Cancelar
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              className="h-7 text-[10px] font-bold uppercase text-slate-400 hover:text-slate-600"
-                              onClick={() => {
-                                requestInventoryCount(p.id);
-                                toast.success(`Contagem solicitada para: ${p.name}`);
-                              }}
-                            >
-                              Solicitar Contagem
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-              {filteredProducts.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-center py-10 text-slate-400">
-                    Nenhum produto encontrado na análise de estoque.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-         </div>
-         <Pagination
-           currentPage={currentPage}
-           totalPages={Math.ceil(filteredProducts.length / 15)}
-           onPageChange={setCurrentPage}
-           totalItems={filteredProducts.length}
-           itemsPerPage={15}
-         />
-        </CardContent>
-      </Card>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-3 border-t border-slate-800/80">
+          <div className="md:col-span-5 relative">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" size={16} />
+            <Input 
+              placeholder="Buscar por produto, código ou categoria..." 
+              className="pl-10 pr-9 h-11 bg-slate-950 border-slate-800 text-white text-base placeholder:text-slate-500"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                title="Limpar busca"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+
+          <div className="md:col-span-4">
+            <Select value={selectedCategory} onValueChange={(v) => setSelectedCategory(v || 'all')}>
+              <SelectTrigger className="w-full h-11 bg-slate-950 border-slate-800 text-slate-200 text-sm sm:text-base">
+                <SelectValue>
+                  {selectedCategory === 'all' ? 'Todas as classificações' : selectedCategory}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent className="bg-slate-900 border-slate-800 text-slate-100 text-sm">
+                <SelectItem value="all">Todas as classificações</SelectItem>
+                {categories.map(c => (
+                  <SelectItem key={c} value={c}>{c}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="md:col-span-3">
+            <Select value={sortBy} onValueChange={(v) => setSortBy((v as InventorySortOption) || 'critical_first')}>
+              <SelectTrigger className="w-full h-11 bg-slate-950 border-slate-800 text-slate-200 text-sm sm:text-base">
+                <ArrowUpDown size={15} className="mr-1.5 text-slate-400 shrink-0" />
+                <SelectValue>{sortLabels[sortBy]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent className="bg-slate-900 border-slate-800 text-slate-100 text-sm">
+                <SelectItem value="critical_first">Críticos primeiro</SelectItem>
+                <SelectItem value="stock_asc">Menor estoque</SelectItem>
+                <SelectItem value="stock_desc">Maior estoque</SelectItem>
+                <SelectItem value="value_desc">Maior valor em estoque</SelectItem>
+                <SelectItem value="name_asc">Nome (A–Z)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </div>
+
+      {/* Inventory List (High-Legibility Compact-Row Grid) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        {/* Desktop Column Headers */}
+        <div className="hidden lg:grid lg:grid-cols-[minmax(0,1.8fr)_minmax(230px,1.2fr)_minmax(185px,1fr)_auto] items-center gap-4 px-4 py-2.5 bg-slate-950/70 border-b border-slate-800 text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <div>Produto &amp; Classificação</div>
+          <div>Estoque &amp; Capacidade</div>
+          <div>Situação &amp; Reposição</div>
+          <div className="text-right">Ações</div>
+        </div>
+
+        <div className="divide-y divide-slate-800/70">
+          {paginatedProducts.map((p) => {
+            const current = Number(p.currentStock) || 0;
+            const min = Number(p.minStock) || 0;
+            const unitLabel = p.unit || 'un';
+
+            const isZero = current <= 0;
+            const isLow = !isZero && current <= min;
+
+            const stockPercentage = isZero
+              ? 0
+              : min <= 0
+                ? 100
+                : Math.min(100, Math.round((current / (min * 2)) * 100));
+
+            const suggestedBuy = min > 0 && current <= min ? Math.max(0, min * 2 - current) : 0;
+            const stockValue = current * (Number(p.price) || 0);
+            const productPendingCount = pendingCounts.find(c => c.productId === p.id);
+
+            return (
+              <div
+                key={p.id}
+                className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.8fr)_minmax(230px,1.2fr)_minmax(185px,1fr)_auto] items-center gap-2.5 lg:gap-4 px-4 py-2 odd:bg-slate-900 even:bg-slate-950/30 hover:bg-slate-800/45 transition-colors"
+              >
+                {/* 1. Product Name + Code + Category + Value */}
+                <div className="min-w-0">
+                  <div className="text-base font-semibold text-white leading-tight truncate" title={p.name}>
+                    {p.name}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-slate-400 leading-tight">
+                    <span className="font-mono text-slate-300">{p.code}</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-slate-300 font-medium">{p.category || 'Geral'}</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      R$ {stockValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 2. Stock Quantity, Min Target & Visual Bar */}
+                <div className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-2 leading-tight">
+                    <div className="flex items-baseline gap-1.5 flex-wrap">
+                      <span
+                        className={`font-mono tabular-nums text-base sm:text-[17px] font-bold ${
+                          isZero ? 'text-rose-400' : isLow ? 'text-amber-400' : 'text-white'
+                        }`}
+                      >
+                        {current.toLocaleString('pt-BR')} {unitLabel}
+                      </span>
+                      <span className="text-sm font-mono tabular-nums text-slate-400">
+                        / {min > 0 ? `mín. ${min.toLocaleString('pt-BR')}` : 'sem mín.'}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-sm font-mono font-bold tabular-nums shrink-0 ${
+                        isZero ? 'text-rose-400' : isLow ? 'text-amber-400' : 'text-cyan-400'
+                      }`}
+                    >
+                      {stockPercentage}%
+                    </span>
+                  </div>
+
+                  <div className="w-full h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isZero ? 'bg-rose-500' : isLow ? 'bg-amber-500' : 'bg-cyan-500'
+                      }`}
+                      style={{ width: `${stockPercentage}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* 3. Status & Replenishment Guidance */}
+                <div className="space-y-0.5 leading-tight">
+                  {isZero ? (
+                    <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-rose-400">
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span>Sem Estoque</span>
+                    </div>
+                  ) : isLow ? (
+                    <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-amber-400">
+                      <AlertTriangle size={15} className="shrink-0" />
+                      <span>Abaixo do Mínimo</span>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-400">
+                      <CheckCircle2 size={15} className="shrink-0" />
+                      <span>Saudável</span>
+                    </div>
+                  )}
+
+                  <div className="text-sm">
+                    {suggestedBuy > 0 ? (
+                      <span className="font-semibold font-mono tabular-nums text-rose-400 inline-flex items-center gap-1">
+                        <Plus size={14} /> Comprar {suggestedBuy.toLocaleString('pt-BR')} {unitLabel}
+                      </span>
+                    ) : isZero ? (
+                      <span className="font-medium text-amber-400">
+                        Repor / Definir mínimo
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">
+                        Em conformidade
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4. Actions (Single compact horizontal row) */}
+                <div className="flex items-center lg:justify-end gap-1.5 flex-wrap">
+                  {productPendingCount ? (
+                    <>
+                      <span className="text-sm font-medium text-amber-400 whitespace-nowrap mr-1">
+                        Pendente
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 px-2.5 text-sm font-semibold border-rose-500/30 bg-slate-950 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 whitespace-nowrap cursor-pointer"
+                        onClick={() => {
+                          cancelInventoryCount(productPendingCount.id);
+                          toast.info(`Contagem de "${p.name}" cancelada.`);
+                        }}
+                        title="Cancelar contagem pendente deste produto"
+                      >
+                        <XCircle size={14} className="mr-1" />
+                        Cancelar
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 px-2.5 text-sm font-semibold border-slate-700 bg-slate-950 text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10 whitespace-nowrap cursor-pointer"
+                      onClick={() => {
+                        requestInventoryCount(p.id);
+                        toast.success(`Contagem solicitada para: ${p.name}`);
+                      }}
+                    >
+                      <ClipboardList size={14} className="mr-1" />
+                      Contar
+                    </Button>
+                  )}
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 px-2.5 text-sm font-medium border-slate-700 bg-slate-950 text-slate-300 hover:text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                    title={`Editar dados de ${p.name}`}
+                    onClick={() => {
+                      setEditingInventoryProduct(p);
+                      setIsInventoryEditOpen(true);
+                    }}
+                  >
+                    <Edit size={14} className="mr-1" />
+                    Editar
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+
+          {filteredProducts.length === 0 && (
+            <div className="text-center py-12 px-4 text-slate-400">
+              <div className="flex flex-col items-center gap-3">
+                <Package size={36} className="text-slate-700" />
+                <p className="text-base font-medium text-slate-300">
+                  Nenhum produto encontrado para os filtros aplicados.
+                </p>
+                {(searchTerm || selectedCategory !== 'all' || statusFilter !== 'all') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={resetInventoryFilters}
+                    className="border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800 text-sm h-9 px-4"
+                  >
+                    Limpar Filtros
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-2.5 border-t border-slate-800/80">
+          <Pagination
+            currentPage={safePage}
+            totalPages={totalPages}
+            onPageChange={setCurrentPage}
+            totalItems={filteredProducts.length}
+            itemsPerPage={20}
+          />
+        </div>
+      </div>
 
       <EditProductModal
         product={editingInventoryProduct}

@@ -4455,6 +4455,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
   const [startDateFilter, setStartDateFilter] = useState<string>('');
   const [endDateFilter, setEndDateFilter] = useState<string>('');
   const [datePreset, setDatePreset] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'alpha_asc' | 'alpha_desc' | 'value_desc' | 'value_asc'>('date_desc');
   const [currentPage, setCurrentPage] = useState(1);
 
   // Painel de acompanhamento mensal (quem já pediu vs quem ainda não pediu no mês, sem distribuições)
@@ -4590,10 +4591,56 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [statusFilter, originFilter, branchFilter, startDateFilter, endDateFilter, searchQuery]);
+  }, [statusFilter, originFilter, branchFilter, startDateFilter, endDateFilter, searchQuery, sortBy]);
 
-  const reversedOrders = filteredOrders.slice().reverse();
-  const paginatedOrders = reversedOrders.slice((currentPage - 1) * 15, currentPage * 15);
+  const sortedOrders = React.useMemo(() => {
+    const getTime = (o: BranchOrder) => {
+      if (!o.createdAt) return 0;
+      const t = new Date(o.createdAt).getTime();
+      return isNaN(t) ? 0 : t;
+    };
+    const getBranchLabel = (o: BranchOrder) => (findBranch(o.branchId)?.name || '').trim();
+    const getOrderValue = (o: BranchOrder) => {
+      if (typeof o.totalValue === 'number' && !isNaN(o.totalValue)) return o.totalValue;
+      return (o.items || []).reduce((sum, it) => {
+        const p = findProductHelper(products, it.productId);
+        return sum + (p ? p.price * (Number(it.quantity) || 0) : 0);
+      }, 0);
+    };
+
+    const indexed = filteredOrders.map((order, idx) => ({ order, idx }));
+    indexed.sort((a, b) => {
+      if (sortBy === 'date_desc') {
+        const diff = getTime(b.order) - getTime(a.order);
+        return diff !== 0 ? diff : b.idx - a.idx;
+      }
+      if (sortBy === 'date_asc') {
+        const diff = getTime(a.order) - getTime(b.order);
+        return diff !== 0 ? diff : a.idx - b.idx;
+      }
+      if (sortBy === 'alpha_asc') {
+        const cmp = getBranchLabel(a.order).localeCompare(getBranchLabel(b.order), 'pt-BR', { sensitivity: 'base' });
+        return cmp !== 0 ? cmp : getTime(b.order) - getTime(a.order);
+      }
+      if (sortBy === 'alpha_desc') {
+        const cmp = getBranchLabel(b.order).localeCompare(getBranchLabel(a.order), 'pt-BR', { sensitivity: 'base' });
+        return cmp !== 0 ? cmp : getTime(b.order) - getTime(a.order);
+      }
+      if (sortBy === 'value_desc') {
+        const diff = getOrderValue(b.order) - getOrderValue(a.order);
+        return diff !== 0 ? diff : getTime(b.order) - getTime(a.order);
+      }
+      if (sortBy === 'value_asc') {
+        const diff = getOrderValue(a.order) - getOrderValue(b.order);
+        return diff !== 0 ? diff : getTime(b.order) - getTime(a.order);
+      }
+      return b.idx - a.idx;
+    });
+
+    return indexed.map(item => item.order);
+  }, [filteredOrders, sortBy, branches, products]);
+
+  const paginatedOrders = sortedOrders.slice((currentPage - 1) * 15, currentPage * 15);
 
   // Statistics
   const pendingOrdersList = branchOrders.filter(o => o.status === 'pending');
@@ -4882,8 +4929,8 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
           
           {/* Enhanced Filter Section */}
           <div className="mt-6 space-y-4 bg-slate-950/40 p-4 rounded-xl border border-slate-800/80">
-            {/* Top row: Search, Status, Origin Type, Branch */}
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            {/* Top row: Search, Status, Origin Type, Branch, Sort */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Buscar por ID, Filial ou Produto</Label>
                 <div className="relative">
@@ -4963,6 +5010,31 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                   ]}
                 />
               </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-[10px] text-slate-400 uppercase font-bold tracking-wider flex items-center gap-1">
+                  <ArrowUpDown size={11} className="text-cyan-400" /> Ordenar por
+                </Label>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'date_desc' | 'date_asc' | 'alpha_asc' | 'alpha_desc' | 'value_desc' | 'value_asc')}
+                  aria-label="Ordenar pedidos por"
+                  className="w-full bg-slate-900 border-slate-800 rounded-md h-9 text-slate-200 text-xs px-3 focus:ring-1 focus:ring-cyan-500 outline-none transition-all"
+                >
+                  <optgroup label="Por Data">
+                    <option value="date_desc">Data: Mais recentes primeiro</option>
+                    <option value="date_asc">Data: Mais antigos primeiro</option>
+                  </optgroup>
+                  <optgroup label="Por Ordem Alfabética">
+                    <option value="alpha_asc">Ordem Alfabética (Filial A → Z)</option>
+                    <option value="alpha_desc">Ordem Alfabética (Filial Z → A)</option>
+                  </optgroup>
+                  <optgroup label="Por Valor">
+                    <option value="value_desc">Valor: Maior para Menor</option>
+                    <option value="value_asc">Valor: Menor para Maior</option>
+                  </optgroup>
+                </select>
+              </div>
             </div>
 
             {/* Bottom row: Period Date Filter (De / Até) + Quick Presets + Clear */}
@@ -5039,6 +5111,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                     setEndDateFilter('');
                     setDatePreset('all');
                     setSearchQuery('');
+                    setSortBy('date_desc');
                   }}
                   className="text-slate-400 hover:text-white border border-dashed border-slate-800 hover:border-slate-700 h-8 px-3 text-xs"
                 >
@@ -5131,10 +5204,40 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                     />
                   </TableHead>
                   <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Pedido</TableHead>
-                <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Filial</TableHead>
-                <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Data</TableHead>
+                <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">
+                  <button
+                    type="button"
+                    onClick={() => setSortBy(prev => prev === 'alpha_asc' ? 'alpha_desc' : 'alpha_asc')}
+                    className={`inline-flex items-center gap-1 uppercase hover:text-cyan-400 transition-colors ${sortBy.startsWith('alpha') ? 'text-cyan-400' : ''}`}
+                    title="Ordenar por ordem alfabética da filial"
+                  >
+                    Filial
+                    {sortBy === 'alpha_asc' ? <ChevronUp size={12} /> : sortBy === 'alpha_desc' ? <ChevronDown size={12} /> : <ArrowUpDown size={11} className="opacity-50" />}
+                  </button>
+                </TableHead>
+                <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">
+                  <button
+                    type="button"
+                    onClick={() => setSortBy(prev => prev === 'date_desc' ? 'date_asc' : 'date_desc')}
+                    className={`inline-flex items-center gap-1 uppercase hover:text-cyan-400 transition-colors ${sortBy.startsWith('date') ? 'text-cyan-400' : ''}`}
+                    title="Ordenar por data"
+                  >
+                    Data
+                    {sortBy === 'date_asc' ? <ChevronUp size={12} /> : sortBy === 'date_desc' ? <ChevronDown size={12} /> : <ArrowUpDown size={11} className="opacity-50" />}
+                  </button>
+                </TableHead>
                 <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest text-center">Status / Acompanhamento</TableHead>
-                <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Total</TableHead>
+                <TableHead className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">
+                  <button
+                    type="button"
+                    onClick={() => setSortBy(prev => prev === 'value_desc' ? 'value_asc' : 'value_desc')}
+                    className={`inline-flex items-center gap-1 uppercase hover:text-cyan-400 transition-colors ${sortBy.startsWith('value') ? 'text-cyan-400' : ''}`}
+                    title="Ordenar por valor"
+                  >
+                    Total
+                    {sortBy === 'value_asc' ? <ChevronUp size={12} /> : sortBy === 'value_desc' ? <ChevronDown size={12} /> : <ArrowUpDown size={11} className="opacity-50" />}
+                  </button>
+                </TableHead>
                 <TableHead className="text-right text-slate-500 font-bold uppercase text-[10px] tracking-widest">Ações</TableHead>
               </TableRow>
             </TableHeader>

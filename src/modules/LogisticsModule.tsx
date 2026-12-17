@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useRamoxContext } from '../services/RamoxContextComponent';
-import { toValidUUID, findProductHelper, getProductName, getProductCode } from '../services/ramoxContext';
+import { toValidUUID, findProductHelper, getProductName, getProductCode, formatOrderCode } from '../services/ramoxContext';
 import ExportExcelModal from '../components/ExportExcelModal';
 import Pagination from '../components/Pagination';
 import { generateRomaneioPDF, generateBoxLabelPDF, generateManualPickingPDF, generateManualInventoryCountPDF } from '../utils/pdfGenerator';
 import { RoutesModule } from './RoutesModule';
+import { DispatchBoardModule } from './DispatchBoardModule';
 import { 
   Dialog, 
   DialogContent, 
@@ -38,7 +39,8 @@ import {
   Calendar,
   Filter,
   Ban,
-  AlertTriangle
+  AlertTriangle,
+  Play
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -72,13 +74,54 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
     purchaseOrders,
     suppliers,
     updatePurchaseOrderStatus,
-    settings
+    settings,
+    dispatchBoards = []
   } = useRamoxContext();
   const normalizedInitialTab = !initialTab || initialTab === 'pending' || initialTab === 'picking' ? 'picking_cities' : initialTab;
   const [activeTab, setActiveTab] = useState(normalizedInitialTab);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedPickingOrder, setSelectedPickingOrder] = useState<any>(null);
   const [pickedQuantities, setPickedQuantities] = useState<Record<string, string>>({});
+
+  const PICKING_DRAFTS_KEY = 'ramox_picking_drafts_v1';
+
+  const getPickingDraft = (orderId: string): Record<string, string> => {
+    try {
+      const raw = localStorage.getItem(PICKING_DRAFTS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && parsed[orderId] ? parsed[orderId] : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const clearPickingDraft = (orderId: string) => {
+    try {
+      const raw = localStorage.getItem(PICKING_DRAFTS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && orderId in parsed) {
+        delete parsed[orderId];
+        localStorage.setItem(PICKING_DRAFTS_KEY, JSON.stringify(parsed));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedPickingOrder?.id) return;
+    try {
+      const raw = localStorage.getItem(PICKING_DRAFTS_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const next = parsed && typeof parsed === 'object' ? { ...parsed } : {};
+      next[selectedPickingOrder.id] = pickedQuantities;
+      localStorage.setItem(PICKING_DRAFTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedPickingOrder?.id, pickedQuantities]);
   const [selectedPurchaseOrder, setSelectedPurchaseOrder] = useState<any>(null);
   const [receivedQuantities, setReceivedQuantities] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<'auto' | 'collector' | 'desktop'>('auto');
@@ -146,7 +189,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
     }
     toast.success(`Folha de Separação Manual (Picking) emitida para o Pedido #${order.id.toUpperCase()}!`);
     if (openModal) {
-      setPickedQuantities({});
+      setPickedQuantities(order.status === 'picking' ? getPickingDraft(order.id) : {});
       setSelectedPickingOrder(cleanOrder);
     }
   };
@@ -276,6 +319,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
   const getTitle = () => {
     switch (activeTab) {
       case 'routes': return 'Painel de Cadastro de Rotas';
+      case 'dispatch_board': return 'Quadro de Expedição';
       case 'picking_cities': return 'Fila de Separação (Picking)';
       case 'loading': return 'Carregamento / Expedição';
       case 'ready': return 'Pedidos Enviados / Histórico';
@@ -288,6 +332,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
   const getDescription = () => {
     switch (activeTab) {
       case 'routes': return 'Roteirização semanal de entregas e cadastro de filiais por dia (Segunda a Sábado).';
+      case 'dispatch_board': return 'Crie expedições específicas e compare as filiais previstas com os pedidos recebidos e seus status em tempo real.';
       case 'picking_cities': return 'Selecione uma separação pendente e confira os itens para envio.';
       case 'loading': return 'Controle de carregamento e expedição por cidade / praça de entrega.';
       case 'ready': return 'Histórico de pedidos já despachados para as filiais.';
@@ -302,7 +347,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
     if (!effectiveSearch) return true;
     const q = effectiveSearch.toLowerCase();
 
-    const idMatch = (order.id || '').toLowerCase().includes(q);
+    const idMatch = (order.id || '').toLowerCase().includes(q) || formatOrderCode(order).toLowerCase().includes(q);
     const branchNameMatch = branch?.name ? branch.name.toLowerCase().includes(q) : false;
     const branchLocMatch = branch?.location ? branch.location.toLowerCase().includes(q) : false;
     const branchCodeMatch = branch?.code ? branch.code.toLowerCase().includes(q) : false;
@@ -427,10 +472,12 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
     const s = (o.status || '').toLowerCase().trim();
     return s === 'picked' || s === 'invoiced' || s === 'loading';
   });
-  const finishedOrders = filteredOrders.filter(o => {
-    const s = (o.status || '').toLowerCase().trim();
-    return s === 'shipped' || s === 'delivered';
-  });
+  const finishedOrders = filteredOrders
+    .filter(o => {
+      const s = (o.status || '').toLowerCase().trim();
+      return s === 'shipped' || s === 'delivered';
+    })
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
   
   const pendingCounts = inventoryCounts.filter(c => c.status === 'pending');
   const incomingPurchases = purchaseOrders.filter(o => o.status === 'approved' || o.status === 'pending' || o.status === 'checked');
@@ -473,6 +520,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
   };
 
   const handleCancelSinglePicking = (order: any, returnToPending: boolean = false) => {
+    clearPickingDraft(order.id);
     if (returnToPending) {
       updateBranchOrderStatus(order.id, 'pending');
       toast.info(`Pedido #${order.id.toUpperCase()} devolvido para a fila de aprovação administrativa.`);
@@ -484,6 +532,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
 
   const handleBatchCancelPicking = (returnToPending: boolean = false) => {
     if (selectedPickingOrderIds.length === 0) return;
+    selectedPickingOrderIds.forEach(clearPickingDraft);
     const count = selectedPickingOrderIds.length;
     const targetStatus = returnToPending ? 'pending' : 'approved';
     batchUpdateBranchOrderStatus(selectedPickingOrderIds, targetStatus);
@@ -499,6 +548,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
   const handleConfirmDirectCancel = () => {
     if (!cancelDirectOrderPrompt) return;
     const orderId = cancelDirectOrderPrompt.id;
+    clearPickingDraft(orderId);
     updateBranchOrderStatus(orderId, 'rejected');
     toast.success(`Separação do Pedido #${orderId.toUpperCase()} cancelada diretamente com sucesso! Itens liberados no estoque central.`);
     setCancelDirectOrderPrompt(null);
@@ -512,6 +562,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
   // Cancelar diretamente em lote as separações selecionadas sem devolver para aprovação
   const handleConfirmBatchDirectCancel = () => {
     if (selectedPickingOrderIds.length === 0) return;
+    selectedPickingOrderIds.forEach(clearPickingDraft);
     const count = selectedPickingOrderIds.length;
     batchUpdateBranchOrderStatus(selectedPickingOrderIds, 'rejected');
     toast.success(`${count} separação(ões) cancelada(s) diretamente com sucesso! Itens estornados ao estoque sem devolução para aprovação.`);
@@ -521,6 +572,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
 
   const handleBatchConfirmPicking = () => {
     if (selectedPickingOrderIds.length === 0) return;
+    selectedPickingOrderIds.forEach(clearPickingDraft);
     const count = selectedPickingOrderIds.length;
     batchUpdateBranchOrderStatus(selectedPickingOrderIds, 'picked');
     toast.success(`${count} separação(ões) confirmada(s) com sucesso!`);
@@ -639,6 +691,9 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
           <TabsTrigger value="routes" className="rounded-md px-5 py-2.5 data-[state=active]:bg-cyan-500 data-[state=active]:text-white transition-all font-bold flex items-center gap-2">
             <span>Cadastro de Rotas</span>
           </TabsTrigger>
+          <TabsTrigger value="dispatch_board" className="rounded-md px-5 py-2.5 data-[state=active]:bg-cyan-600 data-[state=active]:text-white transition-all font-bold flex items-center gap-2">
+            <span>Quadro de Expedição ({dispatchBoards.length})</span>
+          </TabsTrigger>
           <TabsTrigger value="picking_cities" className="rounded-md px-5 py-2.5 data-[state=active]:bg-amber-500 data-[state=active]:text-white transition-all font-bold">
             Separação ({totalActivePickingCount} Ativos)
           </TabsTrigger>
@@ -658,6 +713,10 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
 
         <TabsContent value="routes">
           <RoutesModule />
+        </TabsContent>
+
+        <TabsContent value="dispatch_board">
+          <DispatchBoardModule onNavigateLogisticsTab={setActiveTab} />
         </TabsContent>
 
         <TabsContent value="picking_cities">
@@ -688,7 +747,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                     const activeItems = (Array.isArray(o.items) ? o.items : []).filter((it: any) => (Number(it?.quantity) || 0) > 0);
                     const totalQty = activeItems.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
                     return {
-                      IDPedido: o.id.toUpperCase(),
+                      IDPedido: formatOrderCode(o),
                       FilialDestino: branch?.name || 'N/A',
                       Cidade: branch?.location || 'N/A',
                       TotalPecas: totalQty,
@@ -948,7 +1007,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                               className="w-4 h-4 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500 cursor-pointer accent-amber-500"
                             />
                           </TableCell>
-                          <TableCell className="font-mono font-bold text-cyan-400">#{order.id.toUpperCase()}</TableCell>
+                          <TableCell className="font-mono font-bold text-cyan-400">#{formatOrderCode(order)}</TableCell>
                           <TableCell className="py-2.5 px-3">
                             <div className="flex flex-col gap-1">
                               <div className="font-bold text-slate-200 text-xs break-words flex items-center gap-1.5 flex-wrap">
@@ -995,20 +1054,31 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                           </TableCell>
                           <TableCell className="text-right pr-6 py-4">
                             <div className="flex items-center justify-end gap-1.5 flex-wrap sm:flex-nowrap">
-                              {/* Separação Automática / Digital */}
-                              {(order.status === 'approved' || order.status === 'picking') && (
+                              {/* Separação Automática / Digital: Iniciar (Aprovado) ou Retomar (Em Separação) */}
+                              {order.status === 'approved' && (
                                 <Button 
                                   onClick={() => {
-                                    if (order.status === 'approved') {
-                                      updateBranchOrderStatus(order.id, 'picking');
-                                    }
-                                    setPickedQuantities({});
+                                    updateBranchOrderStatus(order.id, 'picking');
+                                    setPickedQuantities(getPickingDraft(order.id));
                                     setSelectedPickingOrder(order);
                                   }}
                                   className="bg-amber-500 hover:bg-amber-400 text-white font-bold h-8.5 px-3 rounded-md shadow-md shadow-amber-500/10 border-none transition-all text-xs"
                                   title="Iniciar separação automática pelo sistema com checklist digital"
                                 >
                                   <ClipboardList size={13} className="mr-1.5" /> Iniciar
+                                </Button>
+                              )}
+
+                              {order.status === 'picking' && (
+                                <Button 
+                                  onClick={() => {
+                                    setPickedQuantities(getPickingDraft(order.id));
+                                    setSelectedPickingOrder(order);
+                                  }}
+                                  className="bg-cyan-600 hover:bg-cyan-500 text-white font-bold h-8.5 px-3 rounded-md shadow-md shadow-cyan-500/15 border-none transition-all text-xs"
+                                  title="Retomar separação já em andamento no checklist digital"
+                                >
+                                  <Play size={13} className="mr-1.5" /> Retomar
                                 </Button>
                               )}
 
@@ -1026,8 +1096,9 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                               {order.status === 'picking' && (
                                 <Button 
                                   onClick={() => {
+                                    clearPickingDraft(order.id);
                                     updateBranchOrderStatus(order.id, 'picked');
-                                    toast.success(`Separação do Pedido #${order.id.toUpperCase()} confirmada com sucesso!`);
+                                    toast.success(`Separação do Pedido #${formatOrderCode(order)} confirmada com sucesso!`);
                                     setLabelOrderPrompt(order);
                                     setLabelCount(1);
                                   }}
@@ -1184,7 +1255,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                             <div className="flex items-center justify-between">
                               <div>
                                 <span className="text-[10px] text-slate-500 font-bold uppercase block">ID do Pedido</span>
-                                <span className="font-mono font-bold text-cyan-400">#{order.id.toUpperCase()}</span>
+                                <span className="font-mono font-bold text-cyan-400">#{formatOrderCode(order)}</span>
                               </div>
                               <div className="text-right">
                                 <span className="text-[10px] text-slate-500 font-bold uppercase block">Filial Destinatária</span>
@@ -1248,7 +1319,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                                       size="sm"
                                       onClick={() => {
                                         updateBranchOrderStatus(order.id, 'loading');
-                                        toast.info(`Pedido #${order.id.toUpperCase()} agora está em Carregamento.`);
+                                        toast.info(`Pedido #${formatOrderCode(order)} agora está em Carregamento.`);
                                       }}
                                       className="flex-1 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 border border-cyan-500/30 text-xs font-bold h-8"
                                     >
@@ -1258,7 +1329,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                                       size="sm"
                                       onClick={() => {
                                         updateBranchOrderStatus(order.id, 'shipped');
-                                        toast.success(`Pedido #${order.id.toUpperCase()} despachado!`);
+                                        toast.success(`Pedido #${formatOrderCode(order)} despachado!`);
                                       }}
                                       className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold h-8 px-3"
                                       title="Despachar direto para trânsito"
@@ -1272,7 +1343,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                                       size="sm"
                                       onClick={() => {
                                         updateBranchOrderStatus(order.id, 'shipped');
-                                        toast.success(`Pedido #${order.id.toUpperCase()} despachado com sucesso!`);
+                                        toast.success(`Pedido #${formatOrderCode(order)} despachado com sucesso!`);
                                       }}
                                       className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold h-8"
                                     >
@@ -1283,7 +1354,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                                       variant="ghost"
                                       onClick={() => {
                                         updateBranchOrderStatus(order.id, 'picked');
-                                        toast.info(`Carregamento desfeito para o Pedido #${order.id.toUpperCase()}.`);
+                                        toast.info(`Carregamento desfeito para o Pedido #${formatOrderCode(order)}.`);
                                       }}
                                       className="text-slate-400 hover:text-slate-200 text-xs h-8 px-2"
                                       title="Desfazer carregamento"
@@ -1331,7 +1402,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                     const branch = findBranch(o.branchId);
                     const totalQty = o.items.reduce((sum, item) => sum + item.quantity, 0);
                     return {
-                      IDPedido: o.id.toUpperCase(),
+                      IDPedido: formatOrderCode(o),
                       Filial: branch?.name || o.branchId,
                       Cidade: branch?.location || '',
                       DataEmissao: new Date(o.createdAt).toLocaleDateString('pt-BR'),
@@ -1401,7 +1472,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                         return (
                           <TableRow key={order.id} className="border-slate-800/60 hover:bg-slate-900/40 transition-colors">
                             <TableCell className="font-black text-cyan-400">
-                              #{order.id.toUpperCase()}
+                              #{formatOrderCode(order)}
                             </TableCell>
                             <TableCell className="py-2.5 px-3">
                               <div className="font-bold text-white text-xs break-words">{branch?.name || order.branchId}</div>
@@ -1748,7 +1819,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                           )}
                         </div>
                         <DialogTitle className="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
-                          <Package className="text-amber-500 animate-pulse" size={20} /> Pedido #{currentOrderAndState.id.toUpperCase()}
+                          <Package className="text-amber-500 animate-pulse" size={20} /> Pedido #{formatOrderCode(currentOrderAndState)}
                         </DialogTitle>
                       </div>
 
@@ -2137,10 +2208,12 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
                   <Button 
                     className="bg-emerald-500 hover:bg-emerald-400 text-white font-black h-12 px-6 sm:px-8 rounded-lg shadow-lg shadow-emerald-500/20 border-none transition-all"
                     onClick={() => {
+                      clearPickingDraft(currentOrderAndState.id);
                       updateBranchOrderStatus(currentOrderAndState.id, 'picked');
                       toast.success(`Pedido #${currentOrderAndState.id.toUpperCase()} separado com sucesso! Aguarda faturamento.`);
                       const targetOrder = currentOrderAndState;
                       setSelectedPickingOrder(null);
+                      setPickedQuantities({});
                       setLabelOrderPrompt(targetOrder);
                       setLabelCount(1);
                     }}
@@ -2518,7 +2591,7 @@ export default function LogisticsModule({ initialTab }: { initialTab?: string })
           <div className="space-y-4 py-2">
             <div className="bg-slate-900 p-4 rounded-lg border border-slate-800 space-y-2">
               <p className="text-sm font-semibold text-slate-300">
-                Deseja imprimir a etiqueta de identificação em folha A4 para colar nas caixas do <span className="text-cyan-400 font-bold">Pedido #{labelOrderPrompt?.id?.toUpperCase()}</span>?
+                Deseja imprimir a etiqueta de identificação em folha A4 para colar nas caixas do <span className="text-cyan-400 font-bold">Pedido #{formatOrderCode(labelOrderPrompt)}</span>?
               </p>
               {labelOrderPrompt && (() => {
                 const br = findBranch(labelOrderPrompt.branchId);
@@ -2747,7 +2820,7 @@ function OrderCard({ order, onAction, actionLabel, icon, showItems = false, onPr
               {icon}
             </div>
             <div>
-              <CardTitle className="text-lg text-white font-bold">Pedido #{order.id.toUpperCase()}</CardTitle>
+              <CardTitle className="text-lg text-white font-bold">Pedido #{formatOrderCode(order)}</CardTitle>
               <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">{branch?.name}</p>
             </div>
           </div>

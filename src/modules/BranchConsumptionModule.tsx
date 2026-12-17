@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useRamoxContext } from '../services/RamoxContextComponent';
-import { findProductHelper, toValidUUID } from '../services/ramoxContext';
+import { findProductHelper, toValidUUID, formatOrderCode } from '../services/ramoxContext';
 import ExportExcelModal from '../components/ExportExcelModal';
 import Pagination from '../components/Pagination';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -1692,7 +1692,7 @@ export default function BranchConsumptionModule() {
                               className="border-slate-800/70 hover:bg-slate-800/30"
                             >
                               <TableCell className="py-2 font-mono text-xs text-cyan-400">
-                                #{ord.id.slice(0, 8).toUpperCase()}
+                                #{formatOrderCode(ord)}
                               </TableCell>
                               <TableCell className="py-2 text-xs font-mono tabular-nums text-slate-300">
                                 {ord.createdAt

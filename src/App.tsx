@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useRamoxContext } from './services/RamoxContextComponent';
+import { formatOrderCode } from './services/ramoxContext';
 import { 
   LayoutDashboard, 
   Package, 
@@ -31,7 +32,8 @@ import {
   RotateCw,
   MapPin,
   Database,
-  BarChart3
+  BarChart3,
+  Layers
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -253,6 +255,7 @@ export default function App() {
       roles: ['admin', 'logistics'],
       children: [
         { id: 'logistics_routes', label: 'Cadastro de Rotas', icon: MapPin, roles: ['admin', 'logistics'] },
+        { id: 'logistics_dispatch_board', label: 'Quadro de Expedição', icon: Layers, roles: ['admin', 'logistics'] },
         { id: 'logistics_picking_cities', label: 'Separação (Cidade)', icon: Box, roles: ['admin', 'logistics'] },
         { id: 'logistics_loading', label: 'Carregamento', icon: Truck, roles: ['admin', 'logistics'] },
         { id: 'logistics_ready', label: 'Enviados', icon: CheckCircle2, roles: ['admin', 'logistics'] },
@@ -1140,7 +1143,7 @@ function BranchDashboardOverview({ setActiveTab }: { setActiveTab: (tab: string)
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <p className="font-bold text-white font-mono">#{o.id.toUpperCase()}</p>
+                          <p className="font-bold text-white font-mono">#{formatOrderCode(o)}</p>
                           <span className="text-xs text-slate-400">({totalItems} item{totalItems !== 1 ? 'ns' : ''})</span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
@@ -1313,7 +1316,7 @@ function MasterDashboardOverview({ setActiveTab }: { setActiveTab: (tab: string)
                         <ShoppingCart size={20} />
                       </div>
                       <div>
-                        <p className="font-bold text-slate-200">Pedido #{o.id.toUpperCase()}</p>
+                        <p className="font-bold text-slate-200">Pedido #{formatOrderCode(o)}</p>
                         <p className="text-[10px] text-slate-500 font-mono">{new Date(o.createdAt).toLocaleDateString('pt-BR')}</p>
                       </div>
                     </div>

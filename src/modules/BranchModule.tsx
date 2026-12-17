@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRamoxContext } from '../services/RamoxContextComponent';
 import { Product } from '../types';
-import { findProductHelper, getProductName, getProductCode } from '../services/ramoxContext';
+import { findProductHelper, getProductName, getProductCode, formatOrderCode } from '../services/ramoxContext';
 import ExportExcelModal from '../components/ExportExcelModal';
 import Pagination from '../components/Pagination';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -332,6 +332,7 @@ export default function BranchModule({ initialTab }: { initialTab?: string }) {
 
   const filteredOrders = myOrders.filter(o => 
     o.id.toLowerCase().includes(effectiveSearch.toLowerCase()) ||
+    formatOrderCode(o).toLowerCase().includes(effectiveSearch.toLowerCase()) ||
     o.status.toLowerCase().includes(effectiveSearch.toLowerCase())
   );
 
@@ -360,7 +361,7 @@ export default function BranchModule({ initialTab }: { initialTab?: string }) {
                   return acc + (p ? p.price * item.quantity : 0);
                 }, 0);
                 return {
-                  IDPedido: o.id.toUpperCase(),
+                  IDPedido: formatOrderCode(o),
                   DataSolicitacao: new Date(o.createdAt).toLocaleDateString('pt-BR'),
                   TotalItens: o.items.length,
                   ValorTotal: total,
@@ -1039,7 +1040,7 @@ export default function BranchModule({ initialTab }: { initialTab?: string }) {
                     <TableBody>
                     {paginatedOrders.map(order => (
                       <TableRow key={order.id} className="group border-b border-slate-800/50 hover:bg-slate-800/30 transition-colors">
-                        <TableCell className="font-mono font-bold text-cyan-500">#{order.id.toUpperCase()}</TableCell>
+                        <TableCell className="font-mono font-bold text-cyan-500">#{formatOrderCode(order)}</TableCell>
                         <TableCell className="text-slate-400 font-medium">{new Date(order.createdAt).toLocaleDateString()}</TableCell>
                         <TableCell className="font-bold text-white">R$ {order.totalValue?.toFixed(2) || '0.00'}</TableCell>
                         <TableCell>
@@ -1105,7 +1106,7 @@ export default function BranchModule({ initialTab }: { initialTab?: string }) {
                                 />
                               <DialogContent className="bg-slate-900 border-slate-800 text-white sm:max-w-2xl w-[95vw] max-w-2xl">
                                 <DialogHeader>
-                                  <DialogTitle>Conferência de Recebimento - Pedido #{order.id.toUpperCase()}</DialogTitle>
+                                  <DialogTitle>Conferência de Recebimento - Pedido #{formatOrderCode(order)}</DialogTitle>
                                   <p className="text-sm text-slate-400">Verifique os itens recebidos. Se houver diferença, edite a quantidade e confirme.</p>
                                 </DialogHeader>
                                 <div className="py-4 space-y-4 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">

@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { BranchOrder, Branch, Product, Supplier, InventoryCount } from '../types';
-import { findProductHelper, getProductName, getProductCode } from '../services/ramoxContext';
+import { findProductHelper, getProductName, getProductCode, formatOrderCode } from '../services/ramoxContext';
 
 /**
  * Brand colors for Lojas Ramos / RAMOS MÓVEIS E ELETRODOMÉSTICOS
@@ -227,7 +227,8 @@ export function generateRomaneioPDF(
     format: 'a4'
   });
 
-  const orderIdText = `#${order.id.toUpperCase()}`;
+  const orderCode = formatOrderCode(order);
+  const orderIdText = `#${orderCode}`;
   addHeaderWithLogo(
     doc,
     'ROMANEIO DE ENTREGA & GUIA DE TRANSPORTE',
@@ -497,7 +498,7 @@ export function generateRomaneioPDF(
     '* Romaneio interno de transferência de mercadorias. Isento de valor fiscal.'
   );
 
-  doc.save(`Romaneio_Pedido_${order.id.toUpperCase()}.pdf`);
+  doc.save(`Romaneio_Pedido_${orderCode}.pdf`);
 }
 
 /**
@@ -719,9 +720,10 @@ export function generateBranchOrderPDF(
     format: 'a4'
   });
 
+  const orderCode = orderObj ? formatOrderCode(orderObj) : 'NOVO';
   const docIdText = isDraft
     ? 'RASCUNHO'
-    : `#SOL-${(orderObj?.id || 'NOVO').toUpperCase()}`;
+    : `#PED-${orderCode}`;
 
   const title = isDraft
     ? 'RASCUNHO DE PEDIDO DE ABASTECIMENTO'
@@ -957,7 +959,7 @@ export function generateBranchOrderPDF(
     'Lojas Ramos Distribuição LTDA. • Abastecimento Interno'
   );
 
-  const fileName = isDraft ? 'rascunho_pedido_ramos.pdf' : `pedido_ramos_${orderObj?.id}.pdf`;
+  const fileName = isDraft ? 'rascunho_pedido_ramos.pdf' : `pedido_ramos_${orderCode}.pdf`;
   doc.save(fileName);
 }
 
@@ -976,8 +978,8 @@ export function generateBoxLabelPDF(
     format: 'a4'
   });
 
-  const orderId = (order?.id || '').toUpperCase();
-  const orderIdText = orderId.startsWith('PED-') ? orderId : `PED-${orderId}`;
+  const orderCode = formatOrderCode(order);
+  const orderIdText = `PED-${orderCode}`;
   const branchName = (branch?.name || 'FILIAL NÃO IDENTIFICADA').toUpperCase();
   const branchLocation = branch?.location || 'Não cadastrada';
   const branchManager = branch?.manager || 'Não informado';
@@ -1178,7 +1180,7 @@ export function generateBoxLabelPDF(
     doc.text('2. A filial recebedora deve conferir as quantidades com a nota de romaneio no momento do descarregamento.', 20, 267);
   }
 
-  doc.save(`etiqueta_caixa_${orderId}.pdf`);
+  doc.save(`etiqueta_caixa_${orderCode}.pdf`);
 }
 
 /**
@@ -2053,7 +2055,7 @@ export function generateManualPickingPDF(
   const fullLocation = branchInput?.location || cityRaw;
 
   const orderIdText = orders.length === 1 
-    ? `#${firstOrder.id.toUpperCase()}` 
+    ? `#${formatOrderCode(firstOrder)}` 
     : `LOTE DE ${orders.length} PEDIDOS`;
 
   addHeaderWithLogo(
@@ -2235,7 +2237,7 @@ export function generateManualPickingPDF(
 
   const cleanCity = city.toLowerCase().replace(/[^a-z0-9]/g, '_');
   const filename = orders.length === 1 
-    ? `separacao_manual_${firstOrder.id.toLowerCase()}_${cleanCity}.pdf`
+    ? `separacao_manual_${formatOrderCode(firstOrder)}_${cleanCity}.pdf`
     : `separacao_lote_${cleanCity}.pdf`;
 
   doc.save(filename);

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useRamoxContext } from '../services/RamoxContextComponent';
-import { Product } from '../types';
+import { Product, BranchOrder } from '../types';
 import ExportExcelModal from '../components/ExportExcelModal';
 import ImportExcelModal from '../components/ImportExcelModal';
 import { EditProductModal } from '../components/EditProductModal';
@@ -66,6 +66,7 @@ import {
   DialogContent, 
   DialogHeader, 
   DialogTitle, 
+  DialogDescription,
   DialogTrigger,
   DialogFooter
 } from '@/components/ui/dialog';
@@ -84,7 +85,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import LimitsModule from './LimitsModule';
 import { RoutesModule } from './RoutesModule';
 import LogisticsModule from './LogisticsModule';
-import { toValidUUID, findProductHelper, getProductName, getProductCode, generateNextProductCode } from '../services/ramoxContext';
+import { toValidUUID, findProductHelper, getProductName, getProductCode, generateNextProductCode, formatOrderCode } from '../services/ramoxContext';
 
 export default function AdminModule({ initialTab }: { initialTab?: string }) {
   const { branchOrders } = useRamoxContext();
@@ -4449,11 +4450,33 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
   const [selectedItemProductIds, setSelectedItemProductIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('active');
+  const [originFilter, setOriginFilter] = useState<'all' | 'branch_order' | 'distribution'>('all');
   const [branchFilter, setBranchFilter] = useState<string>('all');
   const [startDateFilter, setStartDateFilter] = useState<string>('');
   const [endDateFilter, setEndDateFilter] = useState<string>('');
   const [datePreset, setDatePreset] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
+
+  // Painel de acompanhamento mensal (quem já pediu vs quem ainda não pediu no mês, sem distribuições)
+  const getCurrentMonthValue = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  };
+  const [isMonthlyTrackingOpen, setIsMonthlyTrackingOpen] = useState(false);
+  const [monthlyTrackingMonth, setMonthlyTrackingMonth] = useState<string>(getCurrentMonthValue);
+  const [monthlyTrackingFilter, setMonthlyTrackingFilter] = useState<'all' | 'missing' | 'ordered'>('all');
+  const [monthlyTrackingSearch, setMonthlyTrackingSearch] = useState('');
+
+  const isEpiOrder = (o: BranchOrder) =>
+    o.orderType === 'epi' ||
+    (o.notes || '').toLowerCase().includes('epi') ||
+    (o.approvedBy || '').toLowerCase().includes('epi');
+
+  const isDistributionOrder = (o: BranchOrder) =>
+    o.orderType === 'distribution' ||
+    o.orderType === 'epi' ||
+    (o.notes || '').toLowerCase().includes('distribui') ||
+    (o.approvedBy || '').toLowerCase().includes('distribui');
 
   const findBranch = (branchId?: string) => {
     if (!branchId) return undefined;
@@ -4508,12 +4531,21 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
   };
 
   const filteredOrders = branchOrders.filter(o => {
+    const normalizedStatus = (o.status || '').toLowerCase().trim();
+
+    // Pedidos Em Trânsito (shipped) deixam de aparecer no menu de Aprovação e ficam apenas em Enviados
+    if (normalizedStatus === 'shipped') return false;
+
     // Status Filter
     if (statusFilter === 'active') {
-      if (o.status === 'delivered' || o.status === 'rejected') return false;
+      if (normalizedStatus === 'delivered' || normalizedStatus === 'rejected') return false;
     } else if (statusFilter !== 'all') {
-      if (o.status !== statusFilter) return false;
+      if (normalizedStatus !== statusFilter) return false;
     }
+
+    // Origin Filter (Pedidos de Filial vs Distribuições)
+    if (originFilter === 'distribution' && !isDistributionOrder(o)) return false;
+    if (originFilter === 'branch_order' && isDistributionOrder(o)) return false;
 
     // Branch Filter
     if (branchFilter !== 'all') {
@@ -4542,12 +4574,13 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
       const branchName = (branch?.name || '').toLowerCase();
       const branchLoc = (branch?.location || '').toLowerCase();
       const orderId = (o.id || '').toLowerCase();
+      const orderCode = formatOrderCode(o).toLowerCase();
       const hasProductMatch = (o.items || []).some(item => {
         const p = findProductHelper(products, item.productId);
         return (p?.name && p.name.toLowerCase().includes(q)) || (p?.code && p.code.toLowerCase().includes(q));
       });
 
-      if (!orderId.includes(q) && !branchName.includes(q) && !branchLoc.includes(q) && !hasProductMatch) {
+      if (!orderId.includes(q) && !orderCode.includes(q) && !branchName.includes(q) && !branchLoc.includes(q) && !hasProductMatch) {
         return false;
       }
     }
@@ -4557,7 +4590,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [statusFilter, branchFilter, startDateFilter, endDateFilter, searchQuery]);
+  }, [statusFilter, originFilter, branchFilter, startDateFilter, endDateFilter, searchQuery]);
 
   const reversedOrders = filteredOrders.slice().reverse();
   const paginatedOrders = reversedOrders.slice((currentPage - 1) * 15, currentPage * 15);
@@ -4567,6 +4600,121 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
   const discrepancyOrdersList = branchOrders.filter(o => o.status === 'discrepancy');
   const totalPendingValue = [...pendingOrdersList, ...discrepancyOrdersList].reduce((acc, o) => acc + (o.totalValue || 0), 0);
   const totalFilteredValue = filteredOrders.reduce((acc, o) => acc + (o.totalValue || 0), 0);
+
+  // Acompanhamento mensal de pedidos por filial (EXCLUINDO distribuições gerais e EPI)
+  const buildMonthlyTracking = (monthStr: string) => {
+    const now = new Date();
+    const [yearPart, monthPart] = (monthStr || '').split('-').map(Number);
+    const targetYear = yearPart && !isNaN(yearPart) ? yearPart : now.getFullYear();
+    const targetMonthIndex = monthPart && !isNaN(monthPart) ? monthPart - 1 : now.getMonth();
+
+    const monthStartDate = new Date(targetYear, targetMonthIndex, 1);
+    const rawMonthLabel = monthStartDate.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    const monthLabel = rawMonthLabel.charAt(0).toUpperCase() + rawMonthLabel.slice(1);
+
+    const monthOrdersByBranchId = new Map<string, { valid: BranchOrder[]; rejected: BranchOrder[] }>();
+
+    branchOrders.forEach(o => {
+      // Regra: Pedidos de distribuição (geral ou EPI) NÃO entram nessa conta
+      if (isDistributionOrder(o)) return;
+      if (!o.createdAt) return;
+      const d = new Date(o.createdAt);
+      if (isNaN(d.getTime())) return;
+      if (d.getFullYear() !== targetYear || d.getMonth() !== targetMonthIndex) return;
+
+      const matchedBranch = findBranch(o.branchId);
+      const key = matchedBranch?.id || o.branchId;
+      if (!key) return;
+
+      const entry = monthOrdersByBranchId.get(key) || { valid: [], rejected: [] };
+      const normalizedStatus = (o.status || '').toLowerCase().trim();
+      if (normalizedStatus === 'rejected') {
+        entry.rejected.push(o);
+      } else {
+        entry.valid.push(o);
+      }
+      monthOrdersByBranchId.set(key, entry);
+    });
+
+    const rows = branches.map(branch => {
+      const entry = monthOrdersByBranchId.get(branch.id) || { valid: [], rejected: [] };
+      const sortedValid = [...entry.valid].sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return tb - ta;
+      });
+      const latestOrder = sortedValid[0] || null;
+      const totalEstimatedValue = sortedValid.reduce((acc, ord) => {
+        const itemsVal = (ord.items || []).reduce((sum, it) => {
+          const p = findProductHelper(products, it.productId);
+          return sum + (p ? p.price * (Number(it.quantity) || 0) : 0);
+        }, 0);
+        return acc + (itemsVal || ord.totalValue || 0);
+      }, 0);
+
+      return {
+        branch,
+        hasOrdered: sortedValid.length > 0,
+        orders: sortedValid,
+        rejectedCount: entry.rejected.length,
+        latestOrder,
+        totalEstimatedValue,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (a.hasOrdered !== b.hasOrdered) return a.hasOrdered ? 1 : -1; // Quem ainda não pediu aparece primeiro
+      return (a.branch.name || '').localeCompare(b.branch.name || '', 'pt-BR');
+    });
+
+    const orderedCount = rows.filter(r => r.hasOrdered).length;
+    const missingCount = rows.length - orderedCount;
+
+    return {
+      targetYear,
+      targetMonthIndex,
+      monthLabel,
+      rows,
+      orderedCount,
+      missingCount,
+    };
+  };
+
+  const currentMonthStr = getCurrentMonthValue();
+  const currentMonthSummary = buildMonthlyTracking(currentMonthStr);
+  const monthlyTracking = monthlyTrackingMonth === currentMonthStr
+    ? currentMonthSummary
+    : buildMonthlyTracking(monthlyTrackingMonth);
+
+  const filteredMonthlyRows = monthlyTracking.rows.filter(row => {
+    if (monthlyTrackingFilter === 'missing' && row.hasOrdered) return false;
+    if (monthlyTrackingFilter === 'ordered' && !row.hasOrdered) return false;
+    if (monthlyTrackingSearch.trim()) {
+      const q = monthlyTrackingSearch.toLowerCase().trim();
+      const matchName = (row.branch.name || '').toLowerCase().includes(q);
+      const matchCode = (row.branch.code || '').toLowerCase().includes(q);
+      const matchLoc = (row.branch.location || '').toLowerCase().includes(q);
+      const matchManager = (row.branch.manager || '').toLowerCase().includes(q);
+      if (!matchName && !matchCode && !matchLoc && !matchManager) return false;
+    }
+    return true;
+  });
+
+  const getOrderStatusLabelPt = (status: string) => {
+    switch ((status || '').toLowerCase().trim()) {
+      case 'pending': return 'Pendente';
+      case 'discrepancy': return 'Divergência';
+      case 'approved': return 'Aprovado';
+      case 'picking': return 'Em Separação';
+      case 'picked': return 'Separado';
+      case 'invoiced': return 'Faturado';
+      case 'loading': return 'Carregando';
+      case 'shipped': return 'Em Trânsito';
+      case 'delivered': return 'Entregue';
+      case 'rejected': return 'Rejeitado';
+      default: return status;
+    }
+  };
 
   const startEdit = (order: any) => {
     setEditingOrder(order.id);
@@ -4673,47 +4821,75 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
               </CardTitle>
               <p className="text-sm text-slate-400">Analise, filtre por período de datas, edite e aprove os pedidos realizados pelas filiais.</p>
             </div>
-            <ExportExcelModal
-              title="Exportar Pedidos das Filiais"
-              description="Exporte a lista de solicitações de reposição enviadas pelas filiais."
-              data={filteredOrders.map(o => {
-                const branch = branches.find(b => b.id === o.branchId);
-                const total = o.items.reduce((acc, item) => {
-                  const p = findProductHelper(products, item.productId);
-                  return acc + (p ? p.price * item.quantity : 0);
-                }, 0);
-                return {
-                  IDPedido: o.id.toUpperCase(),
-                  DataSolicitacao: new Date(o.createdAt).toLocaleDateString('pt-BR'),
-                  Filial: branch?.name || 'N/A',
-                  TotalItens: o.items.length,
-                  ValorTotalEstimado: total,
-                  Status: o.status === 'pending' ? 'Pendente' : o.status === 'approved' ? 'Aprovado' : o.status === 'delivered' ? 'Entregue' : o.status === 'rejected' ? 'Rejeitado' : o.status
-                };
-              })}
-              defaultFilename="pedidos_filiais_aprovacao"
-              sheetName="PedidosFiliais"
-              columns={[
-                { key: 'IDPedido', label: 'ID Pedido' },
-                { key: 'DataSolicitacao', label: 'Data Solicitação' },
-                { key: 'Filial', label: 'Filial' },
-                { key: 'TotalItens', label: 'Qtd Itens' },
-                { key: 'ValorTotalEstimado', label: 'Valor Estimado (R$)' },
-                { key: 'Status', label: 'Status' },
-              ]}
-            />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setMonthlyTrackingMonth(getCurrentMonthValue());
+                  setMonthlyTrackingFilter('all');
+                  setMonthlyTrackingSearch('');
+                  setIsMonthlyTrackingOpen(true);
+                }}
+                className="bg-slate-800/90 hover:bg-slate-800 text-cyan-300 border-cyan-500/30 hover:border-cyan-400/60 font-bold h-9 px-3.5 text-xs flex items-center gap-2 shadow-sm"
+              >
+                <Building2 size={15} className="text-cyan-400" />
+                <span>Pedidos do Mês</span>
+                {currentMonthSummary.missingCount > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-black">
+                    {currentMonthSummary.missingCount} sem pedido
+                  </span>
+                ) : (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-black">
+                    Todas pediram
+                  </span>
+                )}
+              </Button>
+
+              <ExportExcelModal
+                title="Exportar Pedidos das Filiais"
+                description="Exporte a lista de solicitações de reposição enviadas pelas filiais."
+                data={filteredOrders.map(o => {
+                  const branch = branches.find(b => b.id === o.branchId);
+                  const total = o.items.reduce((acc, item) => {
+                    const p = findProductHelper(products, item.productId);
+                    return acc + (p ? p.price * item.quantity : 0);
+                  }, 0);
+                  return {
+                    IDPedido: formatOrderCode(o),
+                    TipoOrigem: isDistributionOrder(o) ? (isEpiOrder(o) ? 'Distribuição (EPI)' : 'Distribuição') : 'Pedido de Filial',
+                    DataSolicitacao: new Date(o.createdAt).toLocaleDateString('pt-BR'),
+                    Filial: branch?.name || 'N/A',
+                    TotalItens: o.items.length,
+                    ValorTotalEstimado: total,
+                    Status: o.status === 'pending' ? 'Pendente' : o.status === 'approved' ? 'Aprovado' : o.status === 'delivered' ? 'Entregue' : o.status === 'rejected' ? 'Rejeitado' : o.status
+                  };
+                })}
+                defaultFilename="pedidos_filiais_aprovacao"
+                sheetName="PedidosFiliais"
+                columns={[
+                  { key: 'IDPedido', label: 'ID Pedido' },
+                  { key: 'TipoOrigem', label: 'Origem' },
+                  { key: 'DataSolicitacao', label: 'Data Solicitação' },
+                  { key: 'Filial', label: 'Filial' },
+                  { key: 'TotalItens', label: 'Qtd Itens' },
+                  { key: 'ValorTotalEstimado', label: 'Valor Estimado (R$)' },
+                  { key: 'Status', label: 'Status' },
+                ]}
+              />
+            </div>
           </div>
           
           {/* Enhanced Filter Section */}
           <div className="mt-6 space-y-4 bg-slate-950/40 p-4 rounded-xl border border-slate-800/80">
-            {/* Top row: Search, Status, Branch */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Top row: Search, Status, Origin Type, Branch */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Buscar por ID, Filial ou Produto</Label>
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" size={15} />
                   <Input 
-                    placeholder="Ex: #PED, Filial Centro, Cabo..." 
+                    placeholder="Ex: 48291, Filial Centro, Cabo..." 
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="bg-slate-900 border-slate-800 text-slate-200 pl-9 h-9 text-xs"
@@ -4748,12 +4924,24 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                     <option value="picked">Separado</option>
                     <option value="invoiced">Faturado</option>
                     <option value="loading">Carregando</option>
-                    <option value="shipped">Em Trânsito</option>
                   </optgroup>
                   <optgroup label="Finalizados">
                     <option value="delivered">Entregue</option>
                     <option value="rejected">Rejeitado</option>
                   </optgroup>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Origem do Pedido</Label>
+                <select 
+                  value={originFilter} 
+                  onChange={(e) => setOriginFilter(e.target.value as 'all' | 'branch_order' | 'distribution')}
+                  className="w-full bg-slate-900 border-slate-800 rounded-md h-9 text-slate-200 text-xs px-3 focus:ring-1 focus:ring-cyan-500 outline-none transition-all"
+                >
+                  <option value="all">Todos (Filiais e Distribuições)</option>
+                  <option value="branch_order">Somente Pedidos de Filial</option>
+                  <option value="distribution">Somente Distribuições</option>
                 </select>
               </div>
 
@@ -4845,6 +5033,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                   size="sm" 
                   onClick={() => {
                     setStatusFilter('active');
+                    setOriginFilter('all');
                     setBranchFilter('all');
                     setStartDateFilter('');
                     setEndDateFilter('');
@@ -4989,10 +5178,21 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                       />
                     </TableCell>
                     <TableCell className={`font-mono font-bold ${isDiscrepancy ? 'text-red-500' : 'text-cyan-500'}`}>
-                      #{order.id.toUpperCase()}
+                      #{formatOrderCode(order)}
                     </TableCell>
                     <TableCell className="py-2.5 px-3">
                       <div className="font-bold text-slate-200 text-xs break-words">{branch?.name}</div>
+                      <div className={`text-[11px] font-medium mt-0.5 ${
+                        isDistributionOrder(order)
+                          ? isEpiOrder(order)
+                            ? 'text-emerald-400'
+                            : 'text-cyan-400'
+                          : 'text-slate-400'
+                      }`}>
+                        {isDistributionOrder(order)
+                          ? (isEpiOrder(order) ? 'Distribuição EPI' : 'Distribuição')
+                          : 'Pedido de Filial'}
+                      </div>
                     </TableCell>
                     <TableCell className="text-slate-400 font-medium text-xs whitespace-nowrap">{new Date(order.createdAt).toLocaleDateString('pt-BR')}</TableCell>
                     <TableCell className="text-center whitespace-nowrap">
@@ -5009,7 +5209,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                               <DialogHeader className="shrink-0 pr-8">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex flex-wrap items-center gap-2.5">
-                                    <DialogTitle className="text-lg font-bold">Analisar Pedido #{order.id.toUpperCase()}</DialogTitle>
+                                    <DialogTitle className="text-lg font-bold">Analisar Pedido #{formatOrderCode(order)}</DialogTitle>
                                     {branch?.name && (
                                       <Badge variant="outline" className="bg-slate-800/80 border-slate-700 text-cyan-300 text-xs font-semibold">
                                         {branch.name}
@@ -5064,7 +5264,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                                       if (remaining.length === 0) {
                                         updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
                                         setEditingOrder(null);
-                                        toast.info(`Todos os itens foram removidos. Pedido #${order.id.toUpperCase()} foi cancelado.`);
+                                        toast.info(`Todos os itens foram removidos. Pedido #${formatOrderCode(order)} foi cancelado.`);
                                       } else {
                                         updateBranchOrderItems(order.id, remaining);
                                         toast.info(`${removedCount} item(ns) cancelado(s)/removido(s) do pedido.`);
@@ -5151,7 +5351,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                                   onClick={() => {
                                     updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
                                     setEditingOrder(null);
-                                    toast.info(`Pedido #${order.id.toUpperCase()} cancelado/rejeitado.`);
+                                    toast.info(`Pedido #${formatOrderCode(order)} cancelado/rejeitado.`);
                                   }}
                                 >
                                   <XCircle size={16} className="mr-2" /> Cancelar Pedido Completo
@@ -5176,7 +5376,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                               className="bg-red-950/40 hover:bg-red-900/60 text-red-400 border-red-800/50 font-bold h-9 px-3 rounded-md transition-colors"
                               onClick={() => {
                                 updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
-                                toast.info(`Pedido #${order.id.toUpperCase()} cancelado.`);
+                                toast.info(`Pedido #${formatOrderCode(order)} cancelado.`);
                               }}
                             >
                               <XCircle size={16} className="mr-1.5" /> Cancelar
@@ -5233,7 +5433,7 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
                               className="bg-red-950/40 hover:bg-red-900/60 text-red-400 border-red-800/50 font-bold h-8 px-2.5 rounded-md text-xs transition-colors"
                               onClick={() => {
                                 updateBranchOrderStatus(order.id, 'rejected', currentUser?.name || 'Administrador Central');
-                                toast.info(`Pedido #${order.id.toUpperCase()} cancelado.`);
+                                toast.info(`Pedido #${formatOrderCode(order)} cancelado.`);
                               }}
                             >
                               <XCircle size={14} className="mr-1" /> Cancelar Pedido
@@ -5268,6 +5468,341 @@ function ApprovalTab({ onNavigateToTab }: { onNavigateToTab?: (tab: string) => v
          />
         </CardContent>
       </Card>
+
+      {/* Modal de Acompanhamento Mensal das Filiais (Pedidos de Filial vs Ainda Não Pediram) */}
+      <Dialog open={isMonthlyTrackingOpen} onOpenChange={setIsMonthlyTrackingOpen}>
+        <DialogContent className="w-[95vw] max-w-5xl max-h-[90vh] bg-slate-950 border-slate-800 text-slate-100 flex flex-col p-0 overflow-hidden shadow-2xl">
+          <DialogHeader className="p-5 pb-4 border-b border-slate-800/80 bg-slate-900/60 shrink-0">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pr-6">
+              <div>
+                <DialogTitle className="text-lg sm:text-xl font-bold text-white flex flex-wrap items-center gap-2">
+                  <Building2 size={20} className="text-cyan-400" />
+                  <span>Acompanhamento de Pedidos no Mês</span>
+                  <Badge className="bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold">
+                    {monthlyTracking.monthLabel}
+                  </Badge>
+                </DialogTitle>
+                <DialogDescription className="text-xs text-slate-400 mt-1">
+                  Acompanhe quais filiais já realizaram pedido próprio no mês e identifique rapidamente quem ainda não pediu. Pedidos de distribuição (geral ou EPI) não entram nesta conta.
+                </DialogDescription>
+              </div>
+
+              <div className="flex items-center gap-2 self-start md:self-auto">
+                <Input
+                  type="month"
+                  value={monthlyTrackingMonth}
+                  onChange={(e) => setMonthlyTrackingMonth(e.target.value || getCurrentMonthValue())}
+                  className="bg-slate-900 border-slate-800 text-slate-200 h-9 text-xs w-40"
+                />
+                {monthlyTrackingMonth !== currentMonthStr && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setMonthlyTrackingMonth(currentMonthStr)}
+                    className="h-9 px-2.5 text-xs bg-slate-900 border-slate-800 text-cyan-400 hover:text-cyan-300"
+                  >
+                    Mês Atual
+                  </Button>
+                )}
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="p-5 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
+            {/* KPIs do Mês */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Filiais Cadastradas</p>
+                  <p className="text-2xl font-black text-white mt-0.5">{monthlyTracking.rows.length}</p>
+                </div>
+                <div className="w-9 h-9 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300">
+                  <Building2 size={18} />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 p-3.5 flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Já Realizaram Pedido</p>
+                  <p className="text-2xl font-black text-emerald-300 mt-0.5">
+                    {monthlyTracking.orderedCount}{' '}
+                    <span className="text-xs font-semibold text-emerald-400/80">
+                      ({monthlyTracking.rows.length > 0 ? Math.round((monthlyTracking.orderedCount / monthlyTracking.rows.length) * 100) : 0}%)
+                    </span>
+                  </p>
+                </div>
+                <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
+                  <CheckCircle2 size={18} />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-rose-500/30 bg-rose-950/20 p-3.5 flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Ainda Não Fizeram Pedido</p>
+                  <p className="text-2xl font-black text-rose-300 mt-0.5">
+                    {monthlyTracking.missingCount}{' '}
+                    <span className="text-xs font-semibold text-rose-400/80">
+                      ({monthlyTracking.rows.length > 0 ? Math.round((monthlyTracking.missingCount / monthlyTracking.rows.length) * 100) : 0}%)
+                    </span>
+                  </p>
+                </div>
+                <div className="w-9 h-9 rounded-lg bg-rose-500/15 border border-rose-500/25 flex items-center justify-center text-rose-400">
+                  <AlertCircle size={18} />
+                </div>
+              </div>
+            </div>
+
+            {/* Filtros e Ações */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-900/50 p-3 rounded-xl border border-slate-800/80">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMonthlyTrackingFilter('all')}
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-all ${
+                    monthlyTrackingFilter === 'all'
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  Todas ({monthlyTracking.rows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMonthlyTrackingFilter('missing')}
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-all ${
+                    monthlyTrackingFilter === 'missing'
+                      ? 'bg-rose-500 text-white border-rose-400'
+                      : 'bg-slate-900 text-rose-300 border-rose-900/60 hover:bg-rose-950/50'
+                  }`}
+                >
+                  Ainda Não Pediram ({monthlyTracking.missingCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMonthlyTrackingFilter('ordered')}
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-all ${
+                    monthlyTrackingFilter === 'ordered'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'bg-slate-900 text-emerald-300 border-emerald-900/60 hover:bg-emerald-950/50'
+                  }`}
+                >
+                  Já Pediram ({monthlyTracking.orderedCount})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" size={14} />
+                  <Input
+                    placeholder="Buscar filial, código ou cidade..."
+                    value={monthlyTrackingSearch}
+                    onChange={(e) => setMonthlyTrackingSearch(e.target.value)}
+                    className="bg-slate-950 border-slate-800 text-slate-200 pl-8 h-9 text-xs"
+                  />
+                  {monthlyTrackingSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setMonthlyTrackingSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+
+                {monthlyTracking.missingCount > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const missingNames = monthlyTracking.rows
+                        .filter(r => !r.hasOrdered)
+                        .map(r => `${r.branch.code ? `${r.branch.code} - ` : ''}${r.branch.name}`);
+                      const text = `Filiais sem pedido em ${monthlyTracking.monthLabel} (${missingNames.length}):\n` + missingNames.map(n => `• ${n}`).join('\n');
+                      navigator.clipboard.writeText(text);
+                      toast.success(`Lista de ${missingNames.length} filial(is) sem pedido copiada!`);
+                    }}
+                    className="h-9 px-3 text-xs bg-slate-900 border-slate-700 text-amber-300 hover:bg-slate-800 hover:text-amber-200 font-bold"
+                    title="Copiar lista das filiais que ainda não realizaram pedido no mês"
+                  >
+                    <Copy size={13} className="mr-1.5" /> Copiar Pendentes
+                  </Button>
+                )}
+
+                <ExportExcelModal
+                  title="Exportar Acompanhamento Mensal das Filiais"
+                  description={`Situação dos pedidos de filial em ${monthlyTracking.monthLabel} (sem distribuições).`}
+                  data={filteredMonthlyRows.map(r => ({
+                    Codigo: r.branch.code || '-',
+                    Filial: r.branch.name,
+                    Cidade: r.branch.location || '-',
+                    Gerente: r.branch.manager || '-',
+                    SituacaoMes: r.hasOrdered ? 'Já Realizou Pedido' : 'Ainda Não Pediu',
+                    QtdPedidosFilial: r.orders.length,
+                    UltimoPedido: r.latestOrder ? `#${formatOrderCode(r.latestOrder)}` : '-',
+                    DataUltimoPedido: r.latestOrder?.createdAt ? new Date(r.latestOrder.createdAt).toLocaleDateString('pt-BR') : '-',
+                    StatusUltimoPedido: r.latestOrder ? getOrderStatusLabelPt(r.latestOrder.status) : '-',
+                    ValorEstimadoMes: r.totalEstimatedValue,
+                  }))}
+                  defaultFilename={`acompanhamento_pedidos_${monthlyTrackingMonth}`}
+                  sheetName="AcompanhamentoMensal"
+                  columns={[
+                    { key: 'Codigo', label: 'Código' },
+                    { key: 'Filial', label: 'Filial' },
+                    { key: 'Cidade', label: 'Cidade' },
+                    { key: 'Gerente', label: 'Gerente' },
+                    { key: 'SituacaoMes', label: 'Situação no Mês' },
+                    { key: 'QtdPedidosFilial', label: 'Qtd Pedidos (Filial)' },
+                    { key: 'UltimoPedido', label: 'Último Pedido' },
+                    { key: 'DataUltimoPedido', label: 'Data Último Pedido' },
+                    { key: 'StatusUltimoPedido', label: 'Status Último Pedido' },
+                    { key: 'ValorEstimadoMes', label: 'Valor Estimado (R$)' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            {/* Lista / Tabela de Filiais */}
+            <div className="rounded-xl border border-slate-800 overflow-hidden bg-slate-900/30">
+              <Table>
+                <TableHeader className="bg-slate-900/90">
+                  <TableRow className="border-slate-800 hover:bg-transparent">
+                    <TableHead className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Filial</TableHead>
+                    <TableHead className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Situação no Mês</TableHead>
+                    <TableHead className="text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">Pedidos (Filial)</TableHead>
+                    <TableHead className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Último Pedido no Mês</TableHead>
+                    <TableHead className="text-[11px] font-bold uppercase tracking-wider text-slate-400 text-right">Ação</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredMonthlyRows.map((row) => {
+                    const lastDateStr = row.latestOrder?.createdAt
+                      ? new Date(row.latestOrder.createdAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+                      : '';
+                    return (
+                      <TableRow
+                        key={row.branch.id}
+                        className={`border-slate-800/70 transition-colors ${
+                          !row.hasOrdered ? 'bg-rose-950/10 hover:bg-rose-950/20' : 'hover:bg-slate-800/30'
+                        }`}
+                      >
+                        <TableCell className="py-3">
+                          <div className="flex flex-col">
+                            <div className="flex items-center gap-2">
+                              {row.branch.code && (
+                                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-cyan-400 border border-slate-700">
+                                  {row.branch.code}
+                                </span>
+                              )}
+                              <span className="font-bold text-sm text-white">{row.branch.name}</span>
+                            </div>
+                            <span className="text-[11px] text-slate-400 mt-0.5">
+                              {row.branch.location}{row.branch.manager ? ` • Gerente: ${row.branch.manager}` : ''}
+                            </span>
+                          </div>
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          {row.hasOrdered ? (
+                            <Badge className="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                              <CheckCircle2 size={12} className="mr-1" /> Já Realizou Pedido
+                            </Badge>
+                          ) : (
+                            <div className="flex flex-col items-start gap-1">
+                              <Badge className="bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold">
+                                <AlertCircle size={12} className="mr-1" /> Ainda Não Pediu
+                              </Badge>
+                              {row.rejectedCount > 0 && (
+                                <span className="text-[10px] text-amber-400 font-medium">
+                                  {row.rejectedCount} pedido(s) cancelado(s) no mês
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="py-3 text-center">
+                          <span className={`font-mono font-bold text-sm ${row.hasOrdered ? 'text-cyan-400' : 'text-slate-500'}`}>
+                            {row.orders.length}
+                          </span>
+                        </TableCell>
+
+                        <TableCell className="py-3">
+                          {row.latestOrder ? (
+                            <div className="flex flex-col text-xs">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-cyan-400">#{formatOrderCode(row.latestOrder)}</span>
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-semibold">
+                                  {getOrderStatusLabelPt(row.latestOrder.status)}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-slate-400 mt-0.5">
+                                {lastDateStr} • R$ {row.totalEstimatedValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-500 italic">Nenhum pedido de filial registrado no mês</span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="py-3 text-right">
+                          {row.hasOrdered ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                const firstDay = `${monthlyTracking.targetYear}-${String(monthlyTracking.targetMonthIndex + 1).padStart(2, '0')}-01`;
+                                const lastDayDate = new Date(monthlyTracking.targetYear, monthlyTracking.targetMonthIndex + 1, 0);
+                                const lastDay = `${monthlyTracking.targetYear}-${String(monthlyTracking.targetMonthIndex + 1).padStart(2, '0')}-${String(lastDayDate.getDate()).padStart(2, '0')}`;
+                                setBranchFilter(row.branch.id);
+                                setOriginFilter('branch_order');
+                                setStatusFilter('all');
+                                setStartDateFilter(firstDay);
+                                setEndDateFilter(lastDay);
+                                setDatePreset('custom');
+                                setIsMonthlyTrackingOpen(false);
+                              }}
+                              className="h-8 px-2.5 text-xs bg-slate-900 border-slate-700 text-cyan-400 hover:bg-slate-800 hover:text-cyan-300 font-semibold"
+                            >
+                              <Eye size={13} className="mr-1" /> Ver Pedidos
+                            </Button>
+                          ) : (
+                            <span className="text-[11px] text-rose-400/80 font-semibold pr-1">Pendente de envio</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+
+                  {filteredMonthlyRows.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-12 text-center text-slate-500 italic">
+                        Nenhuma filial encontrada para os filtros selecionados.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+
+          <DialogFooter className="p-4 border-t border-slate-800 bg-slate-900/50 shrink-0 flex items-center justify-between">
+            <span className="text-[11px] text-slate-400">
+              Contabilizando apenas pedidos próprios das filiais (exclui distribuições e pedidos cancelados).
+            </span>
+            <Button
+              type="button"
+              onClick={() => setIsMonthlyTrackingOpen(false)}
+              className="bg-slate-800 hover:bg-slate-700 text-white font-bold h-9 px-4 text-xs"
+            >
+              Fechar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -5333,7 +5868,8 @@ function InvoicingTab() {
     const branch = branches.find(b => b.id === order.branchId);
     const branchName = (branch?.name || '').toLowerCase();
     const branchLocation = (branch?.location || '').toLowerCase();
-    const idMatch = order.id.toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.toLowerCase();
+    const idMatch = order.id.toLowerCase().includes(q) || formatOrderCode(order).toLowerCase().includes(q);
     const nameMatch = branchName.includes(searchQuery.toLowerCase()) || branchLocation.includes(searchQuery.toLowerCase());
     if (searchQuery && !idMatch && !nameMatch) return false;
 
@@ -5416,7 +5952,7 @@ function InvoicingTab() {
                   return acc + (p ? p.price * item.quantity : 0);
                 }, 0);
                 return {
-                  IDPedido: o.id.toUpperCase(),
+                  IDPedido: formatOrderCode(o),
                   Filial: branch?.name || 'N/A',
                   DataSolicitacao: new Date(o.createdAt).toLocaleDateString('pt-BR'),
                   StatusFaturamento: o.invoiced ? 'Faturado' : 'Aguardando Faturamento',
@@ -5458,7 +5994,7 @@ function InvoicingTab() {
                 const orderDate = order.createdAt ? new Date(order.createdAt).toLocaleDateString('pt-BR') : 'N/A';
                 return (
                   <TableRow key={order.id} className="border-b border-slate-800/50 hover:bg-slate-800/30 transition-colors">
-                    <TableCell className="font-mono font-bold text-cyan-450 text-cyan-400">#{order.id.toUpperCase()}</TableCell>
+                    <TableCell className="font-mono font-bold text-cyan-450 text-cyan-400">#{formatOrderCode(order)}</TableCell>
                     <TableCell className="py-2.5 px-3">
                       <div className="font-bold text-slate-200 text-xs break-words">{branch?.name}</div>
                       <div className="text-[10px] text-slate-500 uppercase tracking-widest break-words">{branch?.location}</div>
@@ -5544,7 +6080,7 @@ function InvoicingTab() {
         <DialogContent className="sm:max-w-3xl bg-slate-900 border border-slate-800 text-white p-6 rounded-lg shadow-2xl overflow-y-auto max-h-[90vh]">
           <DialogHeader>
             <DialogTitle className="text-2xl font-bold text-white flex items-center gap-3">
-              <FileCheck className="text-emerald-500" size={24} /> Faturar Pedido #{selectedOrder?.id.toUpperCase()}
+              <FileCheck className="text-emerald-500" size={24} /> Faturar Pedido #{selectedOrder ? formatOrderCode(selectedOrder) : ''}
             </DialogTitle>
           </DialogHeader>
           
@@ -5696,7 +6232,7 @@ function InvoicingTab() {
           <div className="space-y-4 py-2">
             <div className="bg-slate-900 p-4 rounded-lg border border-slate-800 space-y-2">
               <p className="text-sm font-semibold text-slate-300">
-                Deseja imprimir a etiqueta de identificação em folha A4 para colar nas caixas do <span className="text-cyan-400 font-bold">Pedido #{labelOrderPrompt?.id?.toUpperCase()}</span>?
+                Deseja imprimir a etiqueta de identificação em folha A4 para colar nas caixas do <span className="text-cyan-400 font-bold">Pedido #{formatOrderCode(labelOrderPrompt)}</span>?
               </p>
               {labelOrderPrompt && (() => {
                 const br = branches.find(b => b.id === labelOrderPrompt.branchId);
@@ -5764,7 +6300,7 @@ function InvoicingTab() {
               onClick={() => {
                 const orderBranch = branches.find(b => b.id === labelOrderPrompt.branchId);
                 generateBoxLabelPDF(labelOrderPrompt, orderBranch, labelCount, settings?.companyLogo);
-                toast.success(`${labelCount} etiqueta(s) A4 gerada(s) para o Pedido #${labelOrderPrompt.id.toUpperCase()}!`);
+                toast.success(`${labelCount} etiqueta(s) A4 gerada(s) para o Pedido #${formatOrderCode(labelOrderPrompt)}!`);
                 setLabelOrderPrompt(null);
               }}
               className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-5 shadow-lg shadow-amber-500/20"

@@ -1,4 +1,4 @@
-import { Product, Supplier, PurchaseOrder, Branch, BranchOrder, User, UserRole, Distribution, BranchLimits, DeliveryRoute } from '../types';
+import { Product, Supplier, PurchaseOrder, Branch, BranchOrder, User, UserRole, Distribution, BranchLimits, DeliveryRoute, DispatchBoard } from '../types';
 import { DEFAULT_LOJAS_RAMOS_LOGO } from '../utils/lojasRamosLogos';
 import { isSupabaseConfigured } from '../lib/supabase';
 
@@ -42,6 +42,7 @@ interface DbState {
   branchLimits: BranchLimits[];
   productClassifications: string[];
   deliveryRoutes: DeliveryRoute[];
+  dispatchBoards: DispatchBoard[];
 }
 
 const initialState: DbState = {
@@ -79,6 +80,7 @@ const initialState: DbState = {
   branchLimits: [],
   productClassifications: ['Alimentos', 'Bebidas', 'Limpeza', 'Higiene', 'Descartáveis', 'EPIs'],
   deliveryRoutes: DEFAULT_DELIVERY_ROUTES,
+  dispatchBoards: [],
 };
 
 export function isRecordDeleted(_id: string | undefined | null): boolean {
@@ -131,6 +133,7 @@ export const mockDb = {
       ...(cachedData || {}),
       branches: resolvedBranches,
       products: mergedProducts,
+      dispatchBoards: Array.isArray(cachedData?.dispatchBoards) ? cachedData.dispatchBoards : [],
       currentUser: restoredUser
     };
   },

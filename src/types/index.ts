@@ -70,6 +70,7 @@ export type OrderStatus = 'pending' | 'approved' | 'rejected' | 'picking' | 'pic
 
 export interface BranchOrder {
   id: string;
+  orderCode?: string;
   branchId: string;
   items: {
     productId: string;
@@ -111,3 +112,17 @@ export interface DeliveryRoute {
   notes?: string;
 }
 
+export type DispatchOrderScope = 'branch_order' | 'distribution' | 'all';
+
+export interface DispatchBoard {
+  id: string;
+  name: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  orderScope: DispatchOrderScope;
+  branchIds: string[];
+  sourceRouteKeys?: string[];
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}

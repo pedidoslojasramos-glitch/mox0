@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { mockDb, isRecordDeleted } from './mockDb';
-import { Product, Supplier, PurchaseOrder, Branch, BranchOrder, User, UserRole, Distribution, DistributionType, BranchLimits, DeliveryRoute } from '../types';
+import { Product, Supplier, PurchaseOrder, Branch, BranchOrder, User, UserRole, Distribution, DistributionType, BranchLimits, DeliveryRoute, DispatchBoard } from '../types';
 import { DEFAULT_LOJAS_RAMOS_LOGO } from '../utils/lojasRamosLogos';
 import { getSupabase } from '../lib/supabase';
 import { toast } from 'sonner';
@@ -102,6 +102,63 @@ export function generateNextProductCode(products: Product[]): string {
   });
   const nextNum = maxNum > 0 ? maxNum + 1 : (products?.length || 0) + 1;
   return `P${nextNum.toString().padStart(3, '0')}`;
+}
+
+export function formatOrderCode(orderOrId?: { id?: string; orderCode?: string } | string | null): string {
+  if (!orderOrId) return '00000';
+
+  const explicitCode = typeof orderOrId === 'object' ? orderOrId.orderCode : undefined;
+  if (explicitCode) {
+    const digits = String(explicitCode).replace(/\D/g, '');
+    if (digits.length === 5) return digits;
+    if (digits.length > 5) return digits.slice(-5);
+    if (digits.length > 0) return digits.padStart(5, '0');
+  }
+
+  const rawId = typeof orderOrId === 'string' ? orderOrId : (orderOrId.id || '');
+  const trimmed = rawId.trim();
+  if (!trimmed) return '00000';
+
+  if (/^\d{5}$/.test(trimmed)) return trimmed;
+
+  const paddedUuidMatch = trimmed.toLowerCase().match(/^00000000-0000-0000-0000-0{7}(\d{5})$/);
+  if (paddedUuidMatch) {
+    return paddedUuidMatch[1];
+  }
+
+  const canonical = toValidUUID(trimmed);
+  let hash = 2166136261;
+  for (let i = 0; i < canonical.length; i++) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const num = 10000 + ((hash >>> 0) % 90000);
+  return String(num);
+}
+
+export function generateNextFiveDigitOrderCode(existingOrders: { id?: string; orderCode?: string }[] = []): string {
+  const usedCodes = new Set<string>();
+  (existingOrders || []).forEach(o => {
+    if (!o) return;
+    if (o.orderCode) usedCodes.add(formatOrderCode(o.orderCode));
+    if (o.id) usedCodes.add(formatOrderCode(o.id));
+  });
+
+  for (let attempt = 0; attempt < 300; attempt++) {
+    const candidate = String(Math.floor(10000 + Math.random() * 90000));
+    if (!usedCodes.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  for (let num = 10000; num <= 99999; num++) {
+    const candidate = String(num);
+    if (!usedCodes.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  return String(Math.floor(10000 + Math.random() * 90000));
 }
 
 export function findProductHelper(products: Product[], productIdOrCode?: any): Product | undefined {
@@ -453,6 +510,7 @@ export function useRamox() {
 
               return {
                 id: o.id,
+                orderCode: o.order_code ? formatOrderCode(String(o.order_code)) : formatOrderCode(o.id),
                 branchId,
                 status: o.status,
                 totalValue: Number(o.total_value ?? o.totalValue) || 0,
@@ -559,6 +617,11 @@ export function useRamox() {
           const routesRow = dbSettings.find((s: any) => s.key === 'delivery_routes');
           if (routesRow && Array.isArray(routesRow.value)) {
             updated.deliveryRoutes = routesRow.value;
+          }
+
+          const dispatchBoardsRow = dbSettings.find((s: any) => s.key === 'dispatch_boards');
+          if (dispatchBoardsRow && Array.isArray(dispatchBoardsRow.value)) {
+            updated.dispatchBoards = dispatchBoardsRow.value;
           }
         }
 
@@ -1281,8 +1344,10 @@ export function useRamox() {
       return acc + (product ? product.price * item.quantity : 0);
     }, 0);
 
+    const fiveDigitCode = generateNextFiveDigitOrderCode(state.branchOrders);
     const newOrder: BranchOrder = {
-      id: Math.random().toString(36).substr(2, 9),
+      id: fiveDigitCode,
+      orderCode: fiveDigitCode,
       branchId,
       items,
       status,
@@ -1318,7 +1383,7 @@ export function useRamox() {
       (async () => {
         try {
           const targetUUID = toValidUUID(newOrder.id);
-          const orderPayload = {
+          const basePayload = {
             id: targetUUID,
             branch_id: toValidUUID(branchId),
             items: items,
@@ -1326,7 +1391,12 @@ export function useRamox() {
             total_value: totalValue,
             created_at: newOrder.createdAt
           };
-          await client.from('branch_orders').upsert(orderPayload);
+          const { error: upsertErr } = await client
+            .from('branch_orders')
+            .upsert({ ...basePayload, order_code: fiveDigitCode });
+          if (upsertErr) {
+            await client.from('branch_orders').upsert(basePayload);
+          }
 
           if (status !== 'rejected') {
             for (const item of items) {
@@ -2350,8 +2420,8 @@ export function useRamox() {
             return acc + (product ? product.price * item.quantity : 0);
           }, 0);
 
-          const newOrderId = Math.random().toString(36).substr(2, 9);
-          unmarkAsDeleted(newOrderId, toValidUUID(newOrderId));
+          const fiveDigitCode = generateNextFiveDigitOrderCode([...prev.branchOrders, ...branchOrders]);
+          unmarkAsDeleted(fiveDigitCode, toValidUUID(fiveDigitCode));
 
           const recipient = recipients?.[canonicalBranchId] || 
                             recipients?.[toValidUUID(canonicalBranchId)] || 
@@ -2359,7 +2429,8 @@ export function useRamox() {
                             undefined;
 
           branchOrders.push({
-            id: newOrderId,
+            id: fiveDigitCode,
+            orderCode: fiveDigitCode,
             branchId: canonicalBranchId,
             items: branchItems,
             status: 'approved', // Distributions start as approved for logistics to pick
@@ -2405,7 +2476,7 @@ export function useRamox() {
 
           if (newlyCreatedBranchOrders.length > 0) {
             for (const bo of newlyCreatedBranchOrders) {
-              const orderPayload = {
+              const baseOrderPayload = {
                 id: toValidUUID(bo.id),
                 branch_id: toValidUUID(bo.branchId),
                 items: {
@@ -2420,7 +2491,12 @@ export function useRamox() {
                 approved_by: bo.approvedBy,
                 approved_at: bo.approvedAt
               };
-              await client.from('branch_orders').upsert(orderPayload);
+              const { error: distOrderErr } = await client
+                .from('branch_orders')
+                .upsert({ ...baseOrderPayload, order_code: bo.orderCode || formatOrderCode(bo) });
+              if (distOrderErr) {
+                await client.from('branch_orders').upsert(baseOrderPayload);
+              }
             }
           }
 
@@ -2659,6 +2735,60 @@ export function useRamox() {
     });
   };
 
+  const syncDispatchBoardsToDb = async (updatedBoards: DispatchBoard[]) => {
+    const client = getSupabase();
+    if (client) {
+      try {
+        await client.from('app_settings').upsert({
+          key: 'dispatch_boards',
+          value: updatedBoards,
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'key' });
+        scheduleTargetedRefresh(['app_settings']);
+      } catch (e) {
+        console.warn('Supabase syncDispatchBoards err:', e);
+      }
+    }
+  };
+
+  const createDispatchBoard = (board: Omit<DispatchBoard, 'id' | 'createdAt' | 'updatedAt'>): DispatchBoard => {
+    const nowIso = new Date().toISOString();
+    const newBoard: DispatchBoard = {
+      ...board,
+      id: `disp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setState(prev => {
+      const current = prev.dispatchBoards || [];
+      const updated = [newBoard, ...current];
+      syncDispatchBoardsToDb(updated);
+      return { ...prev, dispatchBoards: updated };
+    });
+    return newBoard;
+  };
+
+  const updateDispatchBoard = (id: string, updates: Partial<Omit<DispatchBoard, 'id' | 'createdAt'>>) => {
+    const nowIso = new Date().toISOString();
+    setState(prev => {
+      const current = prev.dispatchBoards || [];
+      const updated = current.map(b =>
+        b.id === id ? { ...b, ...updates, updatedAt: nowIso } : b
+      );
+      syncDispatchBoardsToDb(updated);
+      return { ...prev, dispatchBoards: updated };
+    });
+  };
+
+  const deleteDispatchBoard = (id: string) => {
+    setState(prev => {
+      const current = prev.dispatchBoards || [];
+      const updated = current.filter(b => b.id !== id);
+      syncDispatchBoardsToDb(updated);
+      return { ...prev, dispatchBoards: updated };
+    });
+  };
+
   return {
     ...state,
     login,
@@ -2699,6 +2829,10 @@ export function useRamox() {
     updateRouteDetails,
     clearRouteDay,
     setRouteBranches,
+    dispatchBoards: state.dispatchBoards || [],
+    createDispatchBoard,
+    updateDispatchBoard,
+    deleteDispatchBoard,
     globalSearch,
     setGlobalSearch,
     refreshData,
